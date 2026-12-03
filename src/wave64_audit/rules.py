@@ -303,10 +303,17 @@ _RE_W64_010_LAUNCH = re.compile(
     r"|\bdim3\s*(?:[A-Za-z_][A-Za-z0-9_]*\s*)?\(\s*32\s*(?:,\s*1\s*(?:,\s*1\s*)?)?\)"
 )
 _RE_W64_010_ELEMS_DERIVED = re.compile(
-    r"\b(?:ELEMS_PER_LANE|elems_per_lane)\b[^;\n]*=[^;\n]*\b(?:WARP_SIZE|warpSize)\b"
+    r"\b(?:ELEMS_PER_LANE|elems_per_lane)\b[^;\n]*=[^;\n]*"
+    r"\b(?:WARP_SIZE|warpSize|VLLM_WARP_SIZE|GGML_CUDA_WARP_SIZE|kWarpSize)\b"
 )
 _RE_W64_010_VEC_LOAD = re.compile(
     r"\b(?:float4|uint2)\b"
+)
+_RE_W64_010_ELEMS_GUARD = re.compile(
+    r"\bif\s*(?:constexpr\s*)?\(\s*[^)]*\b(?:ELEMS_PER_LANE|elems_per_lane)\s*==\s*4\b"
+)
+_RE_FUNC_BOUNDARY = re.compile(
+    r"^(?:\}|\s*(?:__global__|__device__|template\s*<))"
 )
 
 _RE_W64_011 = re.compile(
@@ -392,8 +399,21 @@ def match_line_rules(
     else:
         m_vec = _RE_W64_010_VEC_LOAD.search(code_line)
         if m_vec:
-            # Heuristic: flag unguarded float4/uint2 loads if ELEMS_PER_LANE is derived from WARP_SIZE/warpSize
-            if any(_RE_W64_010_ELEMS_DERIVED.search(ln) for ln in code_lines):
+            # Scope check locally (up to 25 preceding lines within the same function body)
+            # instead of file-wide, avoiding false positives in unrelated kernels.
+            local_derived = False
+            local_guarded = False
+            window_start = max(0, line_idx - 25)
+            for j in range(line_idx - 1, window_start - 1, -1):
+                prev_ln = code_lines[j]
+                if _RE_W64_010_ELEMS_GUARD.search(prev_ln):
+                    local_guarded = True
+                if _RE_W64_010_ELEMS_DERIVED.search(prev_ln):
+                    local_derived = True
+                    break
+                if _RE_FUNC_BOUNDARY.match(prev_ln):
+                    break
+            if local_derived and not local_guarded:
                 matches.append(("W64-010", m_vec.start() + 1))
 
     # W64-011

@@ -31,23 +31,40 @@ _HIP_MACROS = (
     r"(?:__HIP_PLATFORM_AMD__|__HIP_PLATFORM_HCC__|__HIPCC__|__HIP__"
     r"|USE_ROCM|ROCM_VERSION|GGML_USE_HIP)"
 )
+_WARP_SIZE_MACROS = r"(?:VLLM_WARP_SIZE|GGML_CUDA_WARP_SIZE|WARP_SIZE|kWarpSize)"
 
 _RE_IF_HIP = re.compile(
     rf"^\s*#\s*(?:ifdef\s+{_HIP_MACROS}\b"
     rf"|if\s+.*(?<!\!)\bdefined\s*\(?\s*{_HIP_MACROS}\b"
-    rf"|if\s+(?!.*!\s*(?:defined\s*\(?\s*)?{_HIP_MACROS}\b){_HIP_MACROS}\b)"
+    rf"|if\s+(?!.*!\s*(?:defined\s*\(?\s*)?{_HIP_MACROS}\b){_HIP_MACROS}\b"
+    rf"|if\s+.*\b{_WARP_SIZE_MACROS}\s*==\s*64\b)"
 )
 _RE_IF_NOT_HIP = re.compile(
     rf"^\s*#\s*(?:ifndef\s+{_HIP_MACROS}\b"
     rf"|if\s+.*!\s*defined\s*\(?\s*{_HIP_MACROS}\b"
     rf"|if\s+!\s*{_HIP_MACROS}\b"
+    rf"|if\s+.*\b{_WARP_SIZE_MACROS}\s*==\s*32\b"
     r"|ifdef\s+__CUDA_ARCH__\b"
     r"|if\s+(?!.*!\s*(?:defined\s*\(?\s*)?__CUDA_ARCH__\b).*\b__CUDA_ARCH__\b)"
 )
 _RE_IF_ANY = re.compile(r"^\s*#\s*(?:if|ifdef|ifndef)\b")
 _RE_ELIF = re.compile(r"^\s*#\s*elif\b")
+_RE_ELIF_HIP = re.compile(
+    rf"^\s*#\s*elif\s+(?:.*(?<!\!)\bdefined\s*\(?\s*{_HIP_MACROS}\b"
+    rf"|(?!.*!\s*(?:defined\s*\(?\s*)?{_HIP_MACROS}\b){_HIP_MACROS}\b"
+    rf"|.*\b{_WARP_SIZE_MACROS}\s*==\s*64\b)"
+)
+_RE_ELIF_CUDA = re.compile(
+    rf"^\s*#\s*elif\s+.*(?:__CUDA_ARCH__|__CUDACC__"
+    rf"|!\s*(?:defined\s*\(?\s*)?{_HIP_MACROS}\b"
+    rf"|\b{_WARP_SIZE_MACROS}\s*==\s*32\b)"
+)
 _RE_ELSE = re.compile(r"^\s*#\s*else\b")
 _RE_ENDIF = re.compile(r"^\s*#\s*endif\b")
+_RE_WARP32_RUNTIME_GUARD = re.compile(
+    rf"\b(?:if\s*(?:constexpr\s*)?\(\s*[^)]*\b{_WARP_SIZE_MACROS}\s*==\s*32\b"
+    rf"|\b{_WARP_SIZE_MACROS}\s*==\s*32\s*\?)"
+)
 
 _RE_IGNORE = re.compile(
     r"wave64-audit:\s*ignore(?:\s*\[\s*([A-Za-z0-9_,\s-]+)\s*\])?",
@@ -193,25 +210,45 @@ def _update_pp_stack(stack: List[Tuple[str, bool]], line: str) -> None:
     elif _RE_ELIF.match(line):
         if stack:
             kind, _ = stack[-1]
-            if kind == "hip_guard":
-                # #if __HIP_PLATFORM_AMD__ ... #elif __CUDA_ARCH__
-                is_cuda = bool(
-                    re.search(
-                        rf"__CUDA_ARCH__|__CUDACC__|!\s*(?:defined\s*\(?\s*)?{_HIP_MACROS}\b",
-                        line,
-                    )
-                )
-                stack[-1] = ("hip_guard", is_cuda)
+            if _RE_ELIF_HIP.match(line):
+                # Entering an AMD ROCm / HIP / Wave64 branch: never CUDA-only.
+                # If we came from a cuda_guard (#if __CUDA_ARCH__ ... #elif defined(USE_ROCM)),
+                # a later #else is a generic fallback rather than CUDA-only.
+                next_kind = "cuda_then_hip" if kind == "cuda_guard" else "hip_guard"
+                stack[-1] = (next_kind, False)
+            elif _RE_ELIF_CUDA.match(line):
+                next_kind = "hip_guard" if kind == "hip_guard" else "cuda_guard"
+                stack[-1] = (next_kind, True)
             elif kind == "cuda_guard":
                 stack[-1] = ("cuda_guard", False)
+            elif kind == "hip_guard":
+                stack[-1] = ("hip_guard", False)
     elif _RE_ELSE.match(line):
         if stack:
             kind, is_cuda = stack[-1]
             if kind in ("hip_guard", "cuda_guard"):
                 stack[-1] = (kind, not is_cuda)
+            elif kind == "cuda_then_hip":
+                stack[-1] = (kind, False)
     elif _RE_ENDIF.match(line):
         if stack:
             stack.pop()
+
+
+def _in_warp32_runtime_guard(code_lines: List[str], line_idx: int) -> bool:
+    """Return True if `line_idx` is guarded by `if [constexpr] (VLLM_WARP_SIZE == 32)` etc."""
+    if _RE_WARP32_RUNTIME_GUARD.search(code_lines[line_idx]):
+        return True
+    # Walk backwards up to 12 lines tracking brace depth to see if we are inside a warp32 if-block.
+    depth = 0
+    for j in range(line_idx - 1, max(-1, line_idx - 13), -1):
+        ln = code_lines[j]
+        depth += ln.count("}") - ln.count("{")
+        if depth < 0:
+            if _RE_WARP32_RUNTIME_GUARD.search(ln):
+                return True
+            depth = 0
+    return False
 
 
 def scan_source(
@@ -235,7 +272,9 @@ def scan_source(
     for idx, code_line in enumerate(code_lines):
         raw_line = raw_lines[idx]
         _update_pp_stack(pp_stack, code_line)
-        in_cuda_only = any(is_cuda for _, is_cuda in pp_stack)
+        in_cuda_only = any(is_cuda for _, is_cuda in pp_stack) or _in_warp32_runtime_guard(
+            code_lines, idx
+        )
 
         if not code_line.strip():
             continue

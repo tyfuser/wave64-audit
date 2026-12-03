@@ -8,9 +8,10 @@ Run via:
 from __future__ import annotations
 
 import json
+import os
 import sys
 from pathlib import Path
-from typing import Any, Dict, List, Optional, TextIO
+from typing import Any, Dict, List, Optional, TextIO, Union
 
 from wave64_audit import __version__
 from wave64_audit.rules import Severity
@@ -48,24 +49,76 @@ TOOLS: List[Dict[str, Any]] = [
 ]
 
 
-def audit_wave64(code_or_path: str, fail_on: str = "error") -> Dict[str, Any]:
-    """Run wave64-audit on an inline code snippet or a filesystem path."""
+def _get_workspace_root(workspace_root: Optional[Union[str, Path]] = None) -> Path:
+    if workspace_root is not None:
+        return Path(workspace_root).resolve()
+    env_root = os.environ.get("WAVE64_AUDIT_ROOT", "").strip()
+    if env_root:
+        return Path(env_root).resolve()
+    return Path(os.getcwd()).resolve()
+
+
+def _resolve_scoped_path(raw_path: str, root: Path) -> Path:
+    """Resolve a user-provided path and ensure it stays within `root`."""
+    expanded = Path(raw_path).expanduser()
+    resolved = (root / expanded).resolve() if not expanded.is_absolute() else expanded.resolve()
+    try:
+        resolved.relative_to(root)
+    except ValueError as exc:
+        raise ValueError(
+            f"Access denied: path {raw_path!r} resolves outside allowed workspace root {str(root)!r}"
+        ) from exc
+    return resolved
+
+
+def _is_path_candidate(raw: str, root: Path) -> bool:
+    """Return True if a single-line input looks like a filesystem path (including traversal attempts)."""
+    if not raw or "\n" in raw:
+        return False
+    p = Path(raw)
+    if p.exists() or (root / p).exists():
+        return True
+    has_code_syntax = any(ch in raw for ch in (";", "(", ")", "{", "}", "="))
+    if not has_code_syntax:
+        if ".." in p.parts or raw.startswith(("/", "~")):
+            return True
+    return False
+
+
+def audit_wave64(
+    code_or_path: Optional[str] = None,
+    fail_on: str = "error",
+    *,
+    path: Optional[str] = None,
+    workspace_root: Optional[Union[str, Path]] = None,
+) -> Dict[str, Any]:
+    """Run wave64-audit on an inline code snippet or a workspace-scoped filesystem path."""
     if fail_on not in ("error", "warning", "none"):
         raise ValueError(f"Invalid fail_on value: {fail_on!r} (expected error, warning, or none)")
 
-    is_path = False
-    if "\n" not in code_or_path and code_or_path.strip():
-        candidate = Path(code_or_path.strip())
-        if candidate.exists():
-            is_path = True
+    root = _get_workspace_root(workspace_root)
 
-    if is_path:
-        result = scan_paths([code_or_path.strip()])
+    if path is not None:
+        raw_target = path.strip()
+        scoped = _resolve_scoped_path(raw_target, root)
+        if not scoped.exists():
+            raise FileNotFoundError(f"Path not found: {raw_target}")
+        result = scan_paths([scoped])
         mode = "path"
     else:
-        findings = scan_source(code_or_path, file_path="<inline>.cu")
-        result = ScanResult(files_scanned=["<inline>.cu"], findings=findings)
-        mode = "inline"
+        if code_or_path is None:
+            raise ValueError("Either 'code_or_path' or 'path' must be provided.")
+        stripped = code_or_path.strip()
+        if _is_path_candidate(stripped, root):
+            scoped = _resolve_scoped_path(stripped, root)
+            if not scoped.exists():
+                raise FileNotFoundError(f"Path not found: {stripped}")
+            result = scan_paths([scoped])
+            mode = "path"
+        else:
+            findings = scan_source(code_or_path, file_path="<inline>.cu")
+            result = ScanResult(files_scanned=["<inline>.cu"], findings=findings)
+            mode = "inline"
 
     if fail_on == "none":
         passed = True
@@ -151,13 +204,20 @@ def handle_request(request: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         arguments = params.get("arguments") or {}
         if tool_name != "audit_wave64":
             return _jsonrpc_error(req_id, -32602, f"Unknown tool: {tool_name!r}")
-        if not isinstance(arguments, dict) or "code_or_path" not in arguments:
+        if not isinstance(arguments, dict) or (
+            "code_or_path" not in arguments and "path" not in arguments
+        ):
             return _jsonrpc_error(
                 req_id, -32602, "Missing required argument 'code_or_path' for audit_wave64"
             )
         try:
             payload = audit_wave64(
-                code_or_path=str(arguments["code_or_path"]),
+                code_or_path=(
+                    str(arguments["code_or_path"])
+                    if "code_or_path" in arguments
+                    else None
+                ),
+                path=str(arguments["path"]) if "path" in arguments else None,
                 fail_on=str(arguments.get("fail_on", "error")),
             )
         except (ValueError, FileNotFoundError) as exc:

@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from wave64_audit.cli import main
-from wave64_audit.mcp_server import handle_request, run_mcp_server
+from wave64_audit.mcp_server import audit_wave64, handle_request, run_mcp_server
 from wave64_audit.report import format_json, format_markdown, format_sarif, format_text
 from wave64_audit.rules import RULES, Severity
 from wave64_audit.scanner import scan_file, scan_paths, scan_source
@@ -515,3 +515,113 @@ def test_mcp_stdio_loop() -> None:
     assert lines[1]["id"] == 11
     payload = json.loads(lines[1]["result"]["content"][0]["text"])
     assert [f["rule_id"] for f in payload["findings"]] == ["W64-010"]
+
+
+# --- Round 4 P0.1 & P1.1 Tests: MCP Workspace Scoping, #elif ROCm, Upstream Macros, Local W64-010 ---
+
+
+def test_mcp_workspace_path_traversal_rejected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    inside = workspace / "kernel.cu"
+    inside.write_text("constexpr int WARP_SIZE = 32;\n", encoding="utf-8")
+
+    outside = tmp_path / "secret.cu"
+    outside.write_text("constexpr int WARP_SIZE = 32;\n", encoding="utf-8")
+
+    monkeypatch.setenv("WAVE64_AUDIT_ROOT", str(workspace))
+
+    # Inside workspace succeeds
+    ok = audit_wave64(path=str(inside))
+    assert ok["mode"] == "path"
+    assert ok["summary"]["errors"] == 1
+
+    # Relative path traversal outside root is rejected
+    with pytest.raises(ValueError, match="outside allowed workspace root"):
+        audit_wave64(path="../secret.cu")
+
+    # Absolute path outside root is rejected
+    with pytest.raises(ValueError, match="outside allowed workspace root"):
+        audit_wave64(path=str(outside))
+
+    # JSON-RPC MCP call returns clean isError=True response
+    resp = handle_request(
+        {
+            "jsonrpc": "2.0",
+            "id": 99,
+            "method": "tools/call",
+            "params": {
+                "name": "audit_wave64",
+                "arguments": {"code_or_path": "../../etc/passwd"},
+            },
+        }
+    )
+    assert resp is not None
+    assert resp["result"]["isError"] is True
+    err_payload = json.loads(resp["result"]["content"][0]["text"])
+    assert "outside allowed workspace root" in err_payload["error"]
+
+
+def test_elif_defined_use_rocm_and_hip_platform_amd() -> None:
+    src = (
+        "#if defined(USE_CPU)\n"
+        "int x = 0;\n"
+        "#elif defined(USE_ROCM)\n"
+        "constexpr int WARP_SIZE = 64;\n"
+        "val += __shfl_xor(val, 32);\n"
+        "#else\n"
+        "constexpr int WARP_SIZE = 32;\n"
+        "val += __shfl_xor_sync(0xffffffffu, val, 16);\n"
+        "#endif\n"
+        "#if defined(__CUDA_ARCH__)\n"
+        "int lane = threadIdx.x & 31;\n"
+        "#elif defined(__HIP_PLATFORM_AMD__)\n"
+        "int lane = threadIdx.x & 63;\n"
+        "#endif\n"
+    )
+    assert _rule_ids(src) == []
+
+    # Buggy code INSIDE #elif defined(USE_ROCM) must still be caught!
+    buggy_in_rocm = (
+        "#if defined(__CUDA_ARCH__)\n"
+        "int lane = threadIdx.x & 31;\n"
+        "#elif defined(USE_ROCM)\n"
+        "int lane = threadIdx.x & 31;\n"
+        "#endif\n"
+    )
+    assert _rule_ids(buggy_in_rocm) == ["W64-004"]
+
+
+def test_upstream_warp_size_macros_suppress_false_positives() -> None:
+    src = (
+        "#if VLLM_WARP_SIZE == 32\n"
+        "val += __shfl_xor_sync(0xffffffffu, val, 16);\n"
+        "#endif\n"
+        "if constexpr (GGML_CUDA_WARP_SIZE == 32) {\n"
+        "    int lane = threadIdx.x & 31;\n"
+        "    val += __shfl_xor_sync(0xffffffffu, val, 16);\n"
+        "}\n"
+        "if (kWarpSize == 32) {\n"
+        "    int w = threadIdx.x >> 5;\n"
+        "}\n"
+    )
+    assert _rule_ids(src) == []
+
+
+def test_w64_010_vector_width_scoped_locally_not_file_wide() -> None:
+    src = (
+        "__global__ void attn_kernel(const float* q) {\n"
+        "    constexpr int ELEMS_PER_LANE = HEAD_DIM / VLLM_WARP_SIZE;\n"
+        "    if constexpr (ELEMS_PER_LANE == 4) {\n"
+        "        float4 v = reinterpret_cast<const float4*>(q)[0];\n"
+        "    }\n"
+        "}\n"
+        "\n"
+        "__global__ void unrelated_copy_kernel(const float4* src, float4* dst) {\n"
+        "    int i = blockIdx.x * blockDim.x + threadIdx.x;\n"
+        "    dst[i] = src[i];\n"
+        "}\n"
+    )
+    assert _rule_ids(src) == []
