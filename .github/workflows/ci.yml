@@ -44,7 +44,7 @@ jobs:
           import json
           doc = json.load(open("audit.sarif"))
           assert doc["version"] == "2.1.0"
-          assert len(doc["runs"][0]["tool"]["driver"]["rules"]) == 8
+          assert len(doc["runs"][0]["tool"]["driver"]["rules"]) == 11
           assert len(doc["runs"][0]["results"]) >= 8
           print("SARIF verified:", len(doc["runs"][0]["results"]), "findings")
           '
