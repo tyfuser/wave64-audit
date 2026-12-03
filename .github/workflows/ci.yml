@@ -1,0 +1,50 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test-and-self-audit:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install package and pytest
+        run: |
+          python -m pip install --upgrade pip
+          pip install --no-deps -e .
+          pip install pytest
+
+      - name: Run unit tests
+        run: pytest -v
+
+      - name: Self-audit portable Wavefront-64 example (must pass cleanly)
+        run: wave64-audit examples/portable_wave64_attn.cu --fail-on warning --no-color
+
+      - name: Verify buggy Warp-32 example fails and emits valid SARIF v2.1.0
+        run: |
+          set +e
+          wave64-audit examples/buggy_warp32_attn.cu --format sarif --output audit.sarif --fail-on error
+          rc=$?
+          set -e
+          if [ "$rc" -ne 1 ]; then
+            echo "Expected exit code 1 on buggy example, got $rc"
+            exit 1
+          fi
+          python -c '
+          import json
+          doc = json.load(open("audit.sarif"))
+          assert doc["version"] == "2.1.0"
+          assert len(doc["runs"][0]["tool"]["driver"]["rules"]) == 8
+          assert len(doc["runs"][0]["results"]) >= 8
+          print("SARIF verified:", len(doc["runs"][0]["results"]), "findings")
+          '

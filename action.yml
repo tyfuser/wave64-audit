@@ -1,0 +1,58 @@
+name: "wave64-audit"
+description: "Static linter for NVIDIA CUDA (Warp-32) to AMD ROCm / Hygon DCU (Wavefront-64) GPU kernel porting bugs"
+author: "Yifan Tang"
+branding:
+  icon: "cpu"
+  color: "orange"
+
+inputs:
+  paths:
+    description: "Space-separated file or directory paths to scan"
+    required: false
+    default: "."
+  format:
+    description: "Output format: text, json, sarif, or markdown"
+    required: false
+    default: "text"
+  fail-on:
+    description: "Minimum severity to fail the check: error, warning, or none"
+    required: false
+    default: "error"
+  select:
+    description: "Comma-separated rule IDs to enable (e.g. W64-001,W64-002)"
+    required: false
+    default: ""
+  ignore:
+    description: "Comma-separated rule IDs to ignore (e.g. W64-006,W64-008)"
+    required: false
+    default: ""
+  output:
+    description: "Optional file path to write report output (useful for SARIF upload)"
+    required: false
+    default: ""
+
+runs:
+  using: "composite"
+  steps:
+    - name: Run wave64-audit
+      shell: bash
+      env:
+        INPUT_PATHS: ${{ inputs.paths }}
+        INPUT_FORMAT: ${{ inputs.format }}
+        INPUT_FAIL_ON: ${{ inputs.fail-on }}
+        INPUT_SELECT: ${{ inputs.select }}
+        INPUT_IGNORE: ${{ inputs.ignore }}
+        INPUT_OUTPUT: ${{ inputs.output }}
+      run: |
+        ARGS=(--format "$INPUT_FORMAT" --fail-on "$INPUT_FAIL_ON")
+        if [ -n "$INPUT_SELECT" ]; then
+          ARGS+=(--select "$INPUT_SELECT")
+        fi
+        if [ -n "$INPUT_IGNORE" ]; then
+          ARGS+=(--ignore "$INPUT_IGNORE")
+        fi
+        if [ -n "$INPUT_OUTPUT" ]; then
+          ARGS+=(--output "$INPUT_OUTPUT")
+        fi
+        # shellcheck disable=SC2086
+        PYTHONPATH="${{ github.action_path }}/src" python3 -m wave64_audit $INPUT_PATHS "${ARGS[@]}"
