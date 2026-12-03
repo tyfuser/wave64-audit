@@ -1,4 +1,4 @@
-"""Rule definitions for wave64-audit (W64-001 through W64-008)."""
+"""Rule definitions for wave64-audit (W64-001 through W64-011)."""
 
 from __future__ import annotations
 
@@ -174,6 +174,58 @@ RULES: dict[str, Rule] = {
         ),
         respects_cuda_guard=False,
     ),
+    "W64-009": Rule(
+        rule_id="W64-009",
+        name="unguarded-cuda-ptx-warp32-primitive",
+        severity=Severity.ERROR,
+        title="Unguarded CUDA-only PTX or Warp-32 cooperative_groups primitive",
+        explanation=(
+            "Using NVIDIA PTX instructions (`cp.async`, `ldmatrix`, `mma.sync`) or "
+            "`cooperative_groups::tiled_partition<32>` without a `#ifdef __HIP_PLATFORM_AMD__` "
+            "/ `USE_ROCM` / `__CUDA_ARCH__` guard fails to compile on ROCm/DCU or "
+            "hardcodes a 32-lane partition on Wavefront-64 hardware."
+        ),
+        suggestion=(
+            "Guard CUDA-only PTX and 32-lane partitions with `#if defined(__CUDA_ARCH__)` "
+            "or `#ifndef __HIP_PLATFORM_AMD__` and provide a Wavefront-64 / MFMA / "
+            "`tiled_partition<64>` fallback for ROCm/DCU."
+        ),
+        respects_cuda_guard=True,
+    ),
+    "W64-010": Rule(
+        rule_id="W64-010",
+        name="warp32-head-dim-or-launch-mismatch",
+        severity=Severity.ERROR,
+        title="Hardcoded Warp-32 head-dim divisor, 32-thread launch, or vector-width mismatch",
+        explanation=(
+            "Dividing `HEAD_DIM` by 32, launching a single-warp kernel with 32 threads "
+            "(`<<<..., 32>>>` / `dim3(32)`), or issuing unguarded `float4`/`uint2` vector "
+            "loads when `ELEMS_PER_LANE` scales with `WARP_SIZE`/`warpSize` breaks memory "
+            "alignment or leaves half of a Wavefront-64 wavefront inactive/out-of-bounds."
+        ),
+        suggestion=(
+            "Compute `HEAD_DIM / WARP_SIZE`, launch with `WARP_SIZE` threads, and guard "
+            "vector load widths (`float4` on Warp-32 vs `float2` on Wavefront-64) with "
+            "`#ifdef __HIP_PLATFORM_AMD__` or `if constexpr (ELEMS_PER_LANE == 4)`."
+        ),
+        respects_cuda_guard=True,
+    ),
+    "W64-011": Rule(
+        rule_id="W64-011",
+        name="narrow-32bit-bitop-on-ballot-mask",
+        severity=Severity.WARNING,
+        title="32-bit bit intrinsic (__popc/__ffs/__clz) applied to Wavefront-64 ballot mask",
+        explanation=(
+            "Applying 32-bit `__popc`, `__ffs`, or `__clz` to a `__ballot` / lane mask "
+            "variable silently truncates the upper 32 lanes (lanes 32..63) on Wavefront-64 "
+            "hardware."
+        ),
+        suggestion=(
+            "Use the 64-bit intrinsics `__popcll`, `__ffsll`, or `__clzll` on 64-bit "
+            "Wavefront-64 ballot masks (or guard with `#ifdef __HIP_PLATFORM_AMD__`)."
+        ),
+        respects_cuda_guard=True,
+    ),
 }
 
 # Compiled regex matchers per rule.
@@ -235,6 +287,30 @@ _RE_W64_008_SYNC = re.compile(
 )
 _RE_W64_008_GUARD_COMMENT = re.compile(
     r"(?:stream[-_\s]?guard|stream[-_\s]?sync|async[-_\s]?collective|nccl[-_\s]?sync)",
+    re.IGNORECASE,
+)
+
+_RE_W64_009 = re.compile(
+    r"\b(?:cp\.async|ldmatrix|mma\.sync)\b"
+    r"|\btiled_partition\s*<\s*32\s*>"
+)
+
+_RE_W64_010_HEAD_DIV = re.compile(
+    r"\b(?:HEAD_DIM|head_dim|kHeadDim|HEAD_SIZE|head_size)\s*/\s*32\b"
+)
+_RE_W64_010_LAUNCH = re.compile(
+    r"<<<[^>\n]*,\s*32\s*(?:,[^>\n]*)?>>>"
+    r"|\bdim3\s*(?:[A-Za-z_][A-Za-z0-9_]*\s*)?\(\s*32\s*(?:,\s*1\s*(?:,\s*1\s*)?)?\)"
+)
+_RE_W64_010_ELEMS_DERIVED = re.compile(
+    r"\b(?:ELEMS_PER_LANE|elems_per_lane)\b[^;\n]*=[^;\n]*\b(?:WARP_SIZE|warpSize)\b"
+)
+_RE_W64_010_VEC_LOAD = re.compile(
+    r"\b(?:float4|uint2)\b"
+)
+
+_RE_W64_011 = re.compile(
+    r"\b__(?:popc|ffs|clz)\s*\(\s*[^)\n]*(?:__ballot|__activemask|\b[A-Za-z0-9_]*(?:mask|ballot)[A-Za-z0-9_]*\b)",
     re.IGNORECASE,
 )
 
@@ -303,5 +379,26 @@ def match_line_rules(
             comment_window
         ):
             matches.append(("W64-008", m.start() + 1))
+
+    # W64-009
+    m = _RE_W64_009.search(code_line)
+    if m:
+        matches.append(("W64-009", m.start() + 1))
+
+    # W64-010
+    m = _RE_W64_010_HEAD_DIV.search(code_line) or _RE_W64_010_LAUNCH.search(code_line)
+    if m:
+        matches.append(("W64-010", m.start() + 1))
+    else:
+        m_vec = _RE_W64_010_VEC_LOAD.search(code_line)
+        if m_vec:
+            # Heuristic: flag unguarded float4/uint2 loads if ELEMS_PER_LANE is derived from WARP_SIZE/warpSize
+            if any(_RE_W64_010_ELEMS_DERIVED.search(ln) for ln in code_lines):
+                matches.append(("W64-010", m_vec.start() + 1))
+
+    # W64-011
+    m = _RE_W64_011.search(code_line)
+    if m:
+        matches.append(("W64-011", m.start() + 1))
 
     return matches

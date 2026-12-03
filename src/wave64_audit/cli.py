@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Optional, Sequence, Set
 
 from wave64_audit import __version__
+from wave64_audit.mcp_server import run_mcp_server
 from wave64_audit.report import format_json, format_markdown, format_sarif, format_text
 from wave64_audit.rules import RULES
 from wave64_audit.scanner import scan_paths
@@ -33,8 +34,13 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "paths",
-        nargs="+",
+        nargs="*",
         help="File(s) or directory(ies) to scan (.cu, .cuh, .hip, .h, .hpp).",
+    )
+    parser.add_argument(
+        "--mcp",
+        action="store_true",
+        help="Run as a zero-dependency JSON-RPC 2.0 stdio MCP server.",
     )
     parser.add_argument(
         "--format",
@@ -80,6 +86,12 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+
+    if args.mcp:
+        return run_mcp_server()
+
+    if not args.paths:
+        parser.error("the following arguments are required: paths (unless --mcp is specified)")
 
     try:
         selected = _parse_rule_set(args.select)

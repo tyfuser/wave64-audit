@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import io
 import json
 from pathlib import Path
 
 import pytest
 
 from wave64_audit.cli import main
+from wave64_audit.mcp_server import handle_request, run_mcp_server
 from wave64_audit.report import format_json, format_markdown, format_sarif, format_text
 from wave64_audit.rules import RULES, Severity
 from wave64_audit.scanner import scan_file, scan_paths, scan_source
@@ -143,6 +145,77 @@ def test_w64_008_unsynchronized_collective() -> None:
     assert _rule_ids(good_comment) == []
 
 
+def test_w64_009_unguarded_cuda_ptx_and_tiled_partition() -> None:
+    bad_ptx = (
+        'asm volatile("cp.async.ca.shared.global [%0], [%1], 16;\\n" :: "r"(smem), "l"(gmem));\n'
+        'asm volatile("ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%0}, [%1];\\n" : "=r"(r) : "r"(p));\n'
+        'asm volatile("mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 ...");\n'
+        "auto g = cooperative_groups::tiled_partition<32>(tb);\n"
+    )
+    assert _rule_ids(bad_ptx) == ["W64-009", "W64-009", "W64-009", "W64-009"]
+
+    good_guarded = (
+        "#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800\n"
+        'asm volatile("cp.async.ca.shared.global [%0], [%1], 16;\\n" :: "r"(smem), "l"(gmem));\n'
+        "auto g = cooperative_groups::tiled_partition<32>(tb);\n"
+        "#endif\n"
+        "#ifndef __HIP_PLATFORM_AMD__\n"
+        'asm volatile("ldmatrix.sync.aligned.m8n8.x4.shared.b16");\n'
+        "#endif\n"
+        "#if !defined(USE_ROCM)\n"
+        'asm volatile("mma.sync.aligned.m16n8k16");\n'
+        "#endif\n"
+    )
+    assert _rule_ids(good_guarded) == []
+
+
+def test_w64_010_warp32_head_dim_launch_and_vec_width() -> None:
+    bad_div = "constexpr int elems = HEAD_DIM / 32;\n"
+    assert _rule_ids(bad_div) == ["W64-010"]
+
+    bad_lower_div = "int n = head_dim / 32;\n"
+    assert _rule_ids(bad_lower_div) == ["W64-010"]
+
+    bad_launch = "my_kernel<<<grid, 32>>>(ptr);\n"
+    assert _rule_ids(bad_launch) == ["W64-010"]
+
+    bad_dim3 = "dim3 block(32);\n"
+    assert _rule_ids(bad_dim3) == ["W64-010"]
+
+    bad_vec_mismatch = (
+        "constexpr int ELEMS_PER_LANE = HEAD_DIM / WARP_SIZE;\n"
+        "float4 v = reinterpret_cast<const float4*>(q)[lane_id];\n"
+    )
+    assert _rule_ids(bad_vec_mismatch) == ["W64-010"]
+
+    good_guarded_vec = (
+        "constexpr int ELEMS_PER_LANE = HEAD_DIM / WARP_SIZE;\n"
+        "#ifndef __HIP_PLATFORM_AMD__\n"
+        "float4 v = reinterpret_cast<const float4*>(q)[lane_id];\n"
+        "#endif\n"
+    )
+    assert _rule_ids(good_guarded_vec) == []
+
+
+def test_w64_011_narrow_32bit_bitops_on_ballot_mask() -> None:
+    bad = (
+        "int cnt = __popc(active_mask);\n"
+        "int first = __ffs(lane_mask);\n"
+        "int lead = __clz(__ballot(pred));\n"
+    )
+    assert _rule_ids(bad) == ["W64-011", "W64-011", "W64-011"]
+
+    good_64bit = (
+        "int cnt = __popcll(active_mask);\n"
+        "int first = __ffsll(lane_mask);\n"
+        "int lead = __clzll(__ballot(pred));\n"
+    )
+    assert _rule_ids(good_64bit) == []
+
+    good_non_mask = "int bits = __popc(flag_bits);\n"
+    assert _rule_ids(good_non_mask) == []
+
+
 # --- Comment Stripping, Preprocessor Guards, and Suppressions ---
 
 
@@ -260,7 +333,7 @@ def test_cpp_and_cc_files_scanned_only_for_w64_008(tmp_path: Path) -> None:
 # --- Example Files Verification ---
 
 
-def test_buggy_example_triggers_all_8_rules() -> None:
+def test_buggy_example_triggers_all_11_rules() -> None:
     findings = scan_file(EXAMPLES_DIR / "buggy_warp32_attn.cu")
     found_ids = {f.rule_id for f in findings}
     assert found_ids == set(RULES.keys())
@@ -295,7 +368,7 @@ def test_output_formats_and_sarif_schema() -> None:
     assert "sarif-schema-2.1.0.json" in sarif["$schema"]
     run = sarif["runs"][0]
     assert run["tool"]["driver"]["name"] == "wave64-audit"
-    assert len(run["tool"]["driver"]["rules"]) == 8
+    assert len(run["tool"]["driver"]["rules"]) == len(RULES) == 11
     assert len(run["results"]) == len(res.findings)
     first_res = run["results"][0]
     assert first_res["ruleId"].startswith("W64-")
@@ -348,3 +421,97 @@ def test_cli_exit_codes(capsys: pytest.CaptureFixture[str], tmp_path: Path) -> N
     data = json.loads(sarif_out.read_text(encoding="utf-8"))
     assert data["version"] == "2.1.0"
     _ = capsys.readouterr()
+
+
+# --- MCP JSON-RPC 2.0 Server Tests ---
+
+
+def test_mcp_initialize_and_tools_list() -> None:
+    init_resp = handle_request({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
+    assert init_resp is not None
+    assert init_resp["result"]["serverInfo"]["name"] == "wave64-audit"
+
+    notif_resp = handle_request({"jsonrpc": "2.0", "method": "notifications/initialized"})
+    assert notif_resp is None
+
+    list_resp = handle_request({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
+    assert list_resp is not None
+    tools = list_resp["result"]["tools"]
+    assert len(tools) == 1
+    assert tools[0]["name"] == "audit_wave64"
+    assert "code_or_path" in tools[0]["inputSchema"]["properties"]
+
+
+def test_mcp_tools_call_inline_and_path() -> None:
+    # Inline buggy snippet
+    resp_inline = handle_request(
+        {
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {
+                "name": "audit_wave64",
+                "arguments": {
+                    "code_or_path": "int c = __popc(active_mask);\nauto t = tiled_partition<32>(tb);\n",
+                    "fail_on": "error",
+                },
+            },
+        }
+    )
+    assert resp_inline is not None
+    assert resp_inline["result"]["isError"] is False
+    payload = json.loads(resp_inline["result"]["content"][0]["text"])
+    assert payload["mode"] == "inline"
+    assert payload["passed"] is False
+    rule_ids = [f["rule_id"] for f in payload["findings"]]
+    assert "W64-009" in rule_ids
+    assert "W64-011" in rule_ids
+
+    # File path (portable clean example)
+    resp_path = handle_request(
+        {
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": {
+                "name": "audit_wave64",
+                "arguments": {
+                    "code_or_path": str(EXAMPLES_DIR / "portable_wave64_attn.cu"),
+                    "fail_on": "warning",
+                },
+            },
+        }
+    )
+    assert resp_path is not None
+    payload_path = json.loads(resp_path["result"]["content"][0]["text"])
+    assert payload_path["mode"] == "path"
+    assert payload_path["passed"] is True
+    assert payload_path["summary"]["total_findings"] == 0
+
+
+def test_mcp_stdio_loop() -> None:
+    reqs = "\n".join(
+        [
+            json.dumps({"jsonrpc": "2.0", "id": 10, "method": "tools/list"}),
+            json.dumps(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 11,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "audit_wave64",
+                        "arguments": {"code_or_path": "constexpr int x = HEAD_DIM / 32;"},
+                    },
+                }
+            ),
+        ]
+    ) + "\n"
+    out = io.StringIO()
+    rc = run_mcp_server(stdin=io.StringIO(reqs), stdout=out)
+    assert rc == 0
+    lines = [json.loads(ln) for ln in out.getvalue().strip().splitlines()]
+    assert len(lines) == 2
+    assert lines[0]["id"] == 10
+    assert lines[1]["id"] == 11
+    payload = json.loads(lines[1]["result"]["content"][0]["text"])
+    assert [f["rule_id"] for f in payload["findings"]] == ["W64-010"]

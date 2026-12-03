@@ -42,7 +42,7 @@ _RE_IF_NOT_HIP = re.compile(
     rf"|if\s+.*!\s*defined\s*\(?\s*{_HIP_MACROS}\b"
     rf"|if\s+!\s*{_HIP_MACROS}\b"
     r"|ifdef\s+__CUDA_ARCH__\b"
-    r"|if\s+defined\s*\(?\s*__CUDA_ARCH__\b)"
+    r"|if\s+(?!.*!\s*(?:defined\s*\(?\s*)?__CUDA_ARCH__\b).*\b__CUDA_ARCH__\b)"
 )
 _RE_IF_ANY = re.compile(r"^\s*#\s*(?:if|ifdef|ifndef)\b")
 _RE_ELIF = re.compile(r"^\s*#\s*elif\b")

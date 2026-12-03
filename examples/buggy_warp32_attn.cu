@@ -4,8 +4,8 @@
  * Run:
  *   wave64-audit examples/buggy_warp32_attn.cu
  *
- * This kernel intentionally demonstrates all 8 Warp-32 -> Wavefront-64 porting hazards
- * detected by wave64-audit (W64-001 through W64-008).
+ * This kernel intentionally demonstrates all 11 Warp-32 -> Wavefront-64 porting hazards
+ * detected by wave64-audit (W64-001 through W64-011).
  */
 
 #include <cuda_runtime.h>
@@ -43,17 +43,25 @@ __global__ void decode_attention_warp32_buggy(
 
     // W64-003: 32-bit ballot mask truncates upper 32 lanes on Wavefront-64
     unsigned int active_mask = __ballot_sync(0xffffffffu, tid < seq_len);
+    // W64-011: 32-bit __popc on ballot mask drops upper 32 lanes on Wavefront-64
+    int active_count = __popc(active_mask);
+
+    // W64-010: Hardcoded Warp-32 head-dim divisor
+    constexpr int elems_per_lane = HEAD_DIM / 32;
+
+    // W64-009: Unguarded CUDA-only cooperative_groups tiled_partition<32>
+    auto tile = cooperative_groups::tiled_partition<32>(cooperative_groups::this_thread_block());
 
     // W64-007: Assumes 32 lanes * 4 elements = 128 (leaves lanes 32..63 idle/OOB on Wave64)
     const int d_base = lane_id * 4;
 
     float acc = 0.0f;
-    for (int i = 0; i < 4; ++i) {
+    for (int i = 0; i < elems_per_lane; ++i) {
         acc += q[d_base + i] * k[d_base + i];
     }
 
     float total = warp_reduce_sum_buggy(acc) * scale;
-    if (active_mask && lane_id < 32) {
+    if (active_count > 0 && lane_id < tile.size()) {
         smem_scores[warp_id][lane_id] = total;
     }
     __syncthreads();

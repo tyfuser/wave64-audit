@@ -77,6 +77,26 @@ Summary:
 | `W64-006` | `WARNING` | Unpadded 2D `__shared__ T buf[...][32]` or `[...][64]` | 32-bank / LDS bank conflicts under column accesses |
 | `W64-007` | `WARNING` | Hardcoded `lane * 4` stride assuming 32 lanes for `HEAD_DIM = 128` | Leaves 50% of Wavefront-64 SIMD lanes idle or OOB |
 | `W64-008` | `WARNING` | `ncclAllReduce` / `rcclAllReduce` / `ncclAllToAll` without nearby stream sync or guard | Races against downstream reads on heterogeneous streams |
+| `W64-009` | `ERROR` | Unguarded CUDA-only PTX (`cp.async`, `ldmatrix`, `mma.sync`) or `tiled_partition<32>` | Fails to compile on ROCm/DCU or hardcodes 32-lane partition |
+| `W64-010` | `ERROR` | Hardcoded `HEAD_DIM / 32`, `<<<..., 32>>>` / `dim3(32)` launch, or unguarded `float4`/`uint2` with `WARP_SIZE`-derived `ELEMS_PER_LANE` | Leaves half of Wavefront-64 idle or misaligns vector loads |
+| `W64-011` | `WARNING` | 32-bit `__popc` / `__ffs` / `__clz` on a `__ballot` / lane mask variable | Truncates upper 32 lanes (requires `__popcll` / `__ffsll` / `__clzll`) |
+
+## MCP Server (Cursor / Claude Code / Antigravity)
+
+Run `wave64-audit` as a zero-dependency JSON-RPC 2.0 stdio MCP server (`audit_wave64` tool) to lint CUDA/HIP kernels live inside your AI coding assistant:
+
+```json
+{
+  "mcpServers": {
+    "wave64-audit": {
+      "command": "wave64-audit",
+      "args": ["--mcp"]
+    }
+  }
+}
+```
+
+Or invoke directly via `python3 -m wave64_audit.mcp_server`.
 
 ## CLI Reference
 
