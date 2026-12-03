@@ -178,6 +178,85 @@ def test_cuda_only_ifdef_branch_is_respected() -> None:
     assert _rule_ids(src) == []
 
 
+@pytest.mark.parametrize(
+    "macro",
+    ["USE_ROCM", "ROCM_VERSION", "__HIP__", "GGML_USE_HIP"],
+)
+def test_upstream_hip_macro_guards_suppress_cuda_fallback(macro: str) -> None:
+    src_ifdef = (
+        f"#ifdef {macro}\n"
+        "constexpr int WARP_SIZE = 64;\n"
+        "#else\n"
+        "constexpr int WARP_SIZE = 32;\n"
+        "val += __shfl_xor_sync(0xffffffffu, val, 16);\n"
+        "#endif\n"
+    )
+    assert _rule_ids(src_ifdef) == []
+
+    src_ifndef = (
+        f"#ifndef {macro}\n"
+        "constexpr int WARP_SIZE = 32;\n"
+        "int lane = threadIdx.x & 31;\n"
+        "#endif\n"
+    )
+    assert _rule_ids(src_ifndef) == []
+
+    src_if_defined = (
+        f"#if defined({macro})\n"
+        "uint64_t m = __ballot(pred);\n"
+        "#else\n"
+        "uint32_t m = __ballot_sync(0xffffffffu, pred);\n"
+        "#endif\n"
+    )
+    assert _rule_ids(src_if_defined) == []
+
+    src_if_not_defined = (
+        f"#if !defined({macro})\n"
+        "constexpr int WARP_SIZE = 32;\n"
+        "#endif\n"
+    )
+    assert _rule_ids(src_if_not_defined) == []
+
+
+def test_if_bare_use_rocm_and_ggml_use_hip_guards() -> None:
+    src = (
+        "#if USE_ROCM\n"
+        "constexpr int WARP_SIZE = 64;\n"
+        "#else\n"
+        "constexpr int WARP_SIZE = 32;\n"
+        "#endif\n"
+        "#if !GGML_USE_HIP\n"
+        "int lane = threadIdx.x & 31;\n"
+        "#endif\n"
+    )
+    assert _rule_ids(src) == []
+
+
+def test_cpp_and_cc_files_scanned_only_for_w64_008(tmp_path: Path) -> None:
+    cpp_file = tmp_path / "comm.cpp"
+    cpp_file.write_text(
+        "void run_allreduce(float* a, float* b, size_t n, ncclComm_t c, cudaStream_t s) {\n"
+        "    constexpr int WARP_SIZE = 32;\n"
+        "    int lane = tid & 31;\n"
+        "    ncclAllReduce(a, b, n, ncclFloat, ncclSum, c, s);\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    cc_file = tmp_path / "comm_sync.cc"
+    cc_file.write_text(
+        "void run_sync(float* a, float* b, size_t n, ncclComm_t c, cudaStream_t s) {\n"
+        "    rcclAllReduce(a, b, n, ncclFloat, ncclSum, c, s);\n"
+        "    hipStreamSynchronize(s);\n"
+        "}\n",
+        encoding="utf-8",
+    )
+
+    res = scan_paths([tmp_path])
+    assert len(res.files_scanned) == 2
+    assert [f.rule_id for f in res.findings] == ["W64-008"]
+    assert res.findings[0].file.endswith("comm.cpp")
+
+
 # --- Example Files Verification ---
 
 

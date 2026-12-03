@@ -1,11 +1,14 @@
 # wave64-audit
 
 [![CI](https://github.com/tyfuser/wave64-audit/actions/workflows/ci.yml/badge.svg)](https://github.com/tyfuser/wave64-audit/actions/workflows/ci.yml)
+[![Interactive Playground](https://img.shields.io/badge/wave64--sim-Interactive%20Playground-orange)](https://tyfuser.github.io/wave64-audit/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
+> **Try [`wave64-sim` Interactive Debugger →](https://tyfuser.github.io/wave64-audit/)** — Toggle **NVIDIA Warp-32** vs **AMD ROCm / Hygon DCU Wavefront-64** live in your browser to visualize dropped lanes, 64-bit ballot truncation, LDS 32-bank conflicts, and 50% SIMD lane waste.
 
 Zero-dependency static linter for **NVIDIA CUDA (Warp-32) → AMD ROCm / Hygon DCU (Wavefront-64)** GPU kernel porting bugs.
 
-When CUDA kernels are hipified or ported to Wavefront-64 hardware (AMD MI250X/MI300X, Hygon DCU), the code often compiles and runs without errors while silently corrupting reductions, truncating lane bitmasks, or leaving 50% of SIMD lanes idle. `wave64-audit` scans `.cu`, `.cuh`, `.hip`, `.h`, and `.hpp` files in milliseconds and reports exact `file:line:col` locations with concrete Wavefront-64 fixes.
+When CUDA kernels are hipified or ported to Wavefront-64 hardware (AMD MI250X/MI300X, Hygon DCU), the code often compiles and runs without errors while silently corrupting reductions, truncating lane bitmasks, or leaving 50% of SIMD lanes idle. `wave64-audit` scans `.cu`, `.cuh`, `.hip`, `.h`, and `.hpp` kernel files (plus `.cpp`/`.cc` host files for `W64-008` collective sync issues) in milliseconds, respects upstream HIP/ROCm preprocessor guards (`__HIP_PLATFORM_AMD__`, `__HIP__`, `USE_ROCM`, `ROCM_VERSION`, `GGML_USE_HIP`), and reports exact `file:line:col` locations with concrete Wavefront-64 fixes.
 
 ## Install & Quick Start
 

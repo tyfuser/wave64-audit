@@ -1,0 +1,1413 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>wave64-sim — Interactive Warp-32 vs Wavefront-64 GPU Debugger</title>
+  <meta name="description" content="Interactive visual debugger for NVIDIA CUDA (Warp-32) to AMD ROCm / Hygon DCU (Wavefront-64) porting bugs. Companion playground for wave64-audit." />
+  <style>
+    :root {
+      --bg: #080c14;
+      --bg-panel: #0f1624;
+      --bg-card: #141d2e;
+      --bg-code: #0a0f1a;
+      --border: #1e2d45;
+      --border-hi: #2f4566;
+      --text: #e6edf7;
+      --text-dim: #8da0bc;
+      --text-muted: #5a6d87;
+      --green: #22c55e;
+      --green-bg: rgba(34, 197, 94, 0.14);
+      --green-border: rgba(34, 197, 94, 0.55);
+      --nv-green: #76b900;
+      --red: #ef4444;
+      --red-bg: rgba(239, 68, 68, 0.16);
+      --red-border: rgba(239, 68, 68, 0.65);
+      --amd-red: #f94144;
+      --amber: #f59e0b;
+      --amber-bg: rgba(245, 158, 11, 0.14);
+      --cyan: #38bdf8;
+      --cyan-bg: rgba(56, 189, 248, 0.14);
+      --purple: #a78bfa;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, Helvetica, Arial, sans-serif;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      background: radial-gradient(circle at 18% 0%, #132038 0%, var(--bg) 52%);
+      color: var(--text);
+      font-family: var(--sans);
+      line-height: 1.5;
+      min-height: 100vh;
+      padding-bottom: 48px;
+    }
+
+    a { color: var(--cyan); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+
+    .container {
+      max-width: 1180px;
+      margin: 0 auto;
+      padding: 20px 20px 0;
+    }
+
+    /* Header */
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      padding: 16px 0 22px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .logo-badge {
+      width: 40px;
+      height: 40px;
+      border-radius: 10px;
+      background: linear-gradient(135deg, #f97316, #ef4444);
+      display: grid;
+      place-items: center;
+      font-family: var(--mono);
+      font-weight: 800;
+      font-size: 14px;
+      color: #fff;
+      box-shadow: 0 0 24px rgba(249, 115, 22, 0.35);
+    }
+
+    .brand h1 {
+      font-size: 20px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+    }
+    .brand h1 span {
+      color: #fb923c;
+      font-family: var(--mono);
+    }
+    .brand p {
+      font-size: 13px;
+      color: var(--text-dim);
+    }
+
+    .header-links {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .btn-link {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 8px 14px;
+      border-radius: 8px;
+      font-size: 13px;
+      font-weight: 600;
+      border: 1px solid var(--border-hi);
+      background: var(--bg-card);
+      color: var(--text);
+      transition: all 0.15s ease;
+    }
+    .btn-link:hover {
+      text-decoration: none;
+      border-color: var(--cyan);
+      background: #1a2740;
+    }
+
+    /* Arch Toggle Bar */
+    .control-bar {
+      margin-top: 22px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      background: var(--bg-panel);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 14px 18px;
+    }
+
+    .arch-switch {
+      display: inline-flex;
+      background: var(--bg-code);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 4px;
+      gap: 4px;
+    }
+
+    .arch-btn {
+      border: none;
+      background: transparent;
+      color: var(--text-dim);
+      font-family: var(--sans);
+      font-size: 13px;
+      font-weight: 600;
+      padding: 9px 16px;
+      border-radius: 7px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      transition: all 0.18s ease;
+    }
+
+    .arch-btn .dot {
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      background: var(--text-muted);
+    }
+
+    .arch-btn.active-nv {
+      background: rgba(118, 185, 0, 0.18);
+      color: #b7f550;
+      box-shadow: inset 0 0 0 1px rgba(118, 185, 0, 0.55);
+    }
+    .arch-btn.active-nv .dot { background: var(--nv-green); box-shadow: 0 0 8px var(--nv-green); }
+
+    .arch-btn.active-amd {
+      background: rgba(249, 65, 68, 0.18);
+      color: #ff8789;
+      box-shadow: inset 0 0 0 1px rgba(249, 65, 68, 0.6);
+    }
+    .arch-btn.active-amd .dot { background: var(--amd-red); box-shadow: 0 0 8px var(--amd-red); }
+
+    .fix-toggle-wrap {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+
+    .btn-fix {
+      border: 1px solid var(--border-hi);
+      background: linear-gradient(135deg, #162338, #1c2c46);
+      color: var(--text);
+      font-family: var(--sans);
+      font-size: 13px;
+      font-weight: 600;
+      padding: 10px 16px;
+      border-radius: 9px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      transition: all 0.18s ease;
+    }
+    .btn-fix:hover {
+      border-color: var(--green);
+      transform: translateY(-1px);
+    }
+    .btn-fix.fixed-on {
+      background: var(--green-bg);
+      border-color: var(--green);
+      color: #86efac;
+      box-shadow: 0 0 18px rgba(34, 197, 94, 0.22);
+    }
+
+    /* Bug Selector Tabs */
+    .bug-tabs {
+      margin-top: 18px;
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 10px;
+    }
+
+    @media (max-width: 860px) {
+      .bug-tabs { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+    @media (max-width: 500px) {
+      .bug-tabs { grid-template-columns: 1fr; }
+    }
+
+    .bug-tab {
+      text-align: left;
+      background: var(--bg-panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 12px 14px;
+      cursor: pointer;
+      color: var(--text);
+      transition: all 0.15s ease;
+    }
+    .bug-tab:hover {
+      border-color: var(--border-hi);
+      background: var(--bg-card);
+    }
+    .bug-tab.active {
+      background: var(--bg-card);
+      border-color: #fb923c;
+      box-shadow: 0 0 0 1px rgba(251, 146, 60, 0.35), 0 8px 24px rgba(0, 0, 0, 0.3);
+    }
+
+    .bug-tab-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 5px;
+    }
+    .rule-pill {
+      font-family: var(--mono);
+      font-size: 11px;
+      font-weight: 700;
+      padding: 2px 7px;
+      border-radius: 5px;
+      background: rgba(251, 146, 60, 0.16);
+      color: #fdba74;
+      border: 1px solid rgba(251, 146, 60, 0.4);
+    }
+    .sev-pill {
+      font-family: var(--mono);
+      font-size: 10px;
+      font-weight: 700;
+      padding: 2px 6px;
+      border-radius: 4px;
+    }
+    .sev-err { background: var(--red-bg); color: #fca5a5; }
+    .sev-warn { background: var(--amber-bg); color: #fcd34d; }
+
+    .bug-tab-title {
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--text);
+    }
+    .bug-tab-sub {
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--text-dim);
+      margin-top: 3px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    /* Main Workspace */
+    .workspace {
+      margin-top: 18px;
+      display: grid;
+      grid-template-columns: 1.45fr 1fr;
+      gap: 16px;
+      align-items: start;
+    }
+
+    @media (max-width: 960px) {
+      .workspace { grid-template-columns: 1fr; }
+    }
+
+    .panel {
+      background: var(--bg-panel);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      overflow: hidden;
+    }
+
+    .panel-header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 13px 16px;
+      background: rgba(20, 29, 46, 0.75);
+      border-bottom: 1px solid var(--border);
+    }
+    .panel-title {
+      font-size: 13px;
+      font-weight: 700;
+      letter-spacing: 0.02em;
+      text-transform: uppercase;
+      color: var(--text-dim);
+    }
+
+    .status-badge {
+      font-family: var(--mono);
+      font-size: 11px;
+      font-weight: 700;
+      padding: 4px 10px;
+      border-radius: 999px;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .status-ok {
+      background: var(--green-bg);
+      color: #86efac;
+      border: 1px solid var(--green-border);
+    }
+    .status-bug {
+      background: var(--red-bg);
+      color: #fca5a5;
+      border: 1px solid var(--red-border);
+    }
+    .status-warn {
+      background: var(--amber-bg);
+      color: #fde68a;
+      border: 1px solid rgba(245, 158, 11, 0.55);
+    }
+
+    .panel-body {
+      padding: 16px;
+    }
+
+    /* Metrics Strip */
+    .metrics-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 10px;
+      margin-bottom: 16px;
+    }
+    .metric-box {
+      background: var(--bg-code);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px 12px;
+    }
+    .metric-label {
+      font-size: 11px;
+      color: var(--text-dim);
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+    .metric-val {
+      font-family: var(--mono);
+      font-size: 18px;
+      font-weight: 700;
+      margin-top: 2px;
+    }
+    .metric-val.ok { color: var(--green); }
+    .metric-val.bad { color: var(--red); }
+    .metric-val.warn { color: var(--amber); }
+    .metric-val.info { color: var(--cyan); }
+
+    /* Visualizer Stage */
+    .viz-stage {
+      background: var(--bg-code);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 14px;
+      min-height: 310px;
+    }
+
+    .lane-section-label {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--text-dim);
+      margin-bottom: 6px;
+      margin-top: 8px;
+    }
+    .lane-section-label:first-child { margin-top: 0; }
+
+    .lane-grid {
+      display: grid;
+      grid-template-columns: repeat(16, minmax(0, 1fr));
+      gap: 4px;
+    }
+    @media (max-width: 600px) {
+      .lane-grid { grid-template-columns: repeat(8, minmax(0, 1fr)); }
+    }
+
+    .lane-cell {
+      height: 32px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      font-family: var(--mono);
+      font-size: 10px;
+      font-weight: 700;
+      user-select: none;
+      transition: all 0.15s ease;
+    }
+    .lane-cell small {
+      font-size: 8px;
+      font-weight: 500;
+      opacity: 0.85;
+    }
+    .lane-active {
+      background: var(--green-bg);
+      border-color: var(--green-border);
+      color: #86efac;
+    }
+    .lane-dropped {
+      background: var(--red-bg);
+      border-color: var(--red-border);
+      color: #fca5a5;
+    }
+    .lane-idle {
+      background: rgba(239, 68, 68, 0.1);
+      border: 1px dashed rgba(239, 68, 68, 0.55);
+      color: #f87171;
+    }
+    .lane-clickable { cursor: pointer; }
+    .lane-clickable:hover { transform: scale(1.06); }
+    .lane-zero {
+      background: #121a2a;
+      border-color: #25344f;
+      color: var(--text-muted);
+    }
+
+    /* Interactive Sub-controls inside stage */
+    .stage-toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 12px;
+    }
+    .mini-btn {
+      font-family: var(--mono);
+      font-size: 11px;
+      font-weight: 600;
+      padding: 5px 10px;
+      border-radius: 6px;
+      border: 1px solid var(--border-hi);
+      background: var(--bg-card);
+      color: var(--text);
+      cursor: pointer;
+    }
+    .mini-btn:hover { border-color: var(--cyan); color: var(--cyan); }
+    .mini-btn.active { background: var(--cyan-bg); border-color: var(--cyan); color: #7dd3fc; }
+
+    /* Ballot Register */
+    .reg-box {
+      margin-top: 14px;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px;
+      background: #0d1422;
+    }
+    .reg-row {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+      margin-top: 8px;
+    }
+    @media (max-width: 600px) { .reg-row { grid-template-columns: 1fr; } }
+    .reg-half {
+      border-radius: 8px;
+      padding: 10px;
+      font-family: var(--mono);
+      font-size: 12px;
+      border: 1px solid var(--border);
+    }
+    .reg-half.ok { background: var(--green-bg); border-color: var(--green-border); color: #86efac; }
+    .reg-half.trunc {
+      background: var(--red-bg);
+      border: 1px dashed var(--red);
+      color: #fca5a5;
+      position: relative;
+    }
+    .reg-bits {
+      font-size: 10px;
+      letter-spacing: 0.04em;
+      word-break: break-all;
+      margin-top: 4px;
+      opacity: 0.9;
+    }
+
+    /* Shared Memory 2D Matrix */
+    .smem-scroll {
+      overflow-x: auto;
+      padding-bottom: 6px;
+    }
+    .smem-table {
+      border-collapse: separate;
+      border-spacing: 2px;
+      font-family: var(--mono);
+      font-size: 9px;
+      width: 100%;
+    }
+    .smem-table td, .smem-table th {
+      text-align: center;
+      padding: 3px 2px;
+      border-radius: 3px;
+      min-width: 19px;
+    }
+    .smem-table th {
+      color: var(--text-muted);
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .smem-table th.col-sel {
+      color: #fff;
+      background: rgba(56, 189, 248, 0.25);
+    }
+    .smem-cell {
+      background: #141e31;
+      color: #7c90ad;
+      cursor: pointer;
+      border: 1px solid transparent;
+    }
+    .smem-cell.pad-col {
+      background: rgba(167, 139, 250, 0.14);
+      color: #c4b5fd;
+      border: 1px dashed rgba(167, 139, 250, 0.45);
+    }
+    .smem-cell.hit-conflict {
+      background: var(--red-bg);
+      color: #fecaca;
+      border-color: var(--red);
+      font-weight: 800;
+    }
+    .smem-cell.hit-clean {
+      background: var(--green-bg);
+      color: #bbf7d0;
+      border-color: var(--green);
+      font-weight: 800;
+    }
+
+    .bank-bars {
+      margin-top: 12px;
+      display: grid;
+      grid-template-columns: repeat(32, minmax(0, 1fr));
+      gap: 2px;
+      align-items: end;
+      height: 54px;
+      padding-top: 6px;
+      border-top: 1px solid var(--border);
+    }
+    .bank-bar-col {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      height: 100%;
+      justify-content: flex-end;
+    }
+    .bank-bar {
+      width: 100%;
+      border-radius: 2px 2px 0 0;
+      transition: height 0.2s ease;
+    }
+    .bank-bar-lbl {
+      font-family: var(--mono);
+      font-size: 8px;
+      color: var(--text-muted);
+      margin-top: 2px;
+    }
+
+    /* Code Panel */
+    .code-block {
+      background: var(--bg-code);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 14px;
+      font-family: var(--mono);
+      font-size: 12px;
+      line-height: 1.6;
+      overflow-x: auto;
+      white-space: pre;
+      color: #dbeafe;
+    }
+    .tok-kw { color: #c084fc; }
+    .tok-type { color: #38bdf8; }
+    .tok-num { color: #fbbf24; }
+    .tok-fn { color: #60a5fa; }
+    .tok-pp { color: #fb923c; font-weight: 700; }
+    .tok-cm { color: #64748b; font-style: italic; }
+    .tok-bad {
+      background: rgba(239, 68, 68, 0.22);
+      border-bottom: 1px solid var(--red);
+      color: #fecaca;
+      padding: 0 2px;
+      border-radius: 3px;
+    }
+    .tok-good {
+      background: rgba(34, 197, 94, 0.18);
+      border-bottom: 1px solid var(--green);
+      color: #bbf7d0;
+      padding: 0 2px;
+      border-radius: 3px;
+    }
+
+    .explain-box {
+      margin-top: 12px;
+      padding: 12px 14px;
+      border-radius: 10px;
+      background: rgba(20, 29, 46, 0.7);
+      border-left: 3px solid #fb923c;
+      font-size: 13px;
+      color: var(--text-dim);
+    }
+    .explain-box strong { color: var(--text); }
+
+    /* CLI Bar */
+    .cli-card {
+      margin-top: 18px;
+      background: var(--bg-panel);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 16px 18px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+    }
+    .cli-left h3 {
+      font-size: 14px;
+      font-weight: 700;
+      margin-bottom: 3px;
+    }
+    .cli-left p {
+      font-size: 12.5px;
+      color: var(--text-dim);
+    }
+    .cli-box {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      background: var(--bg-code);
+      border: 1px solid var(--border-hi);
+      border-radius: 9px;
+      padding: 9px 12px;
+      max-width: 100%;
+      overflow-x: auto;
+    }
+    .cli-box code {
+      font-family: var(--mono);
+      font-size: 12px;
+      color: #a5f3fc;
+      white-space: nowrap;
+    }
+    .copy-btn {
+      border: 1px solid var(--border-hi);
+      background: var(--bg-card);
+      color: var(--text);
+      font-family: var(--sans);
+      font-size: 12px;
+      font-weight: 600;
+      padding: 6px 11px;
+      border-radius: 6px;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+    .copy-btn:hover { border-color: var(--cyan); color: var(--cyan); }
+    .copy-btn.copied { border-color: var(--green); color: #86efac; background: var(--green-bg); }
+
+    footer {
+      margin-top: 26px;
+      text-align: center;
+      font-size: 12px;
+      color: var(--text-muted);
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div class="brand">
+        <div class="logo-badge">W64</div>
+        <div>
+          <h1><span>wave64-sim</span> — Warp-32 vs Wavefront-64 Visual Debugger</h1>
+          <p>See why CUDA kernels compile cleanly on AMD ROCm / Hygon DCU — then silently corrupt lanes 32..63.</p>
+        </div>
+      </div>
+      <div class="header-links">
+        <a class="btn-link" href="https://github.com/tyfuser/wave64-audit" target="_blank" rel="noopener">
+          GitHub: wave64-audit ↗
+        </a>
+      </div>
+    </header>
+
+    <!-- Architecture & Fix Controls -->
+    <section class="control-bar" aria-label="Architecture and Fix Controls">
+      <div class="arch-switch" role="tablist" aria-label="Target GPU Architecture">
+        <button id="btn-nv" class="arch-btn" type="button" onclick="setArch('warp32')">
+          <span class="dot"></span>
+          NVIDIA CUDA · Warp-32 (32 lanes)
+        </button>
+        <button id="btn-amd" class="arch-btn active-amd" type="button" onclick="setArch('wave64')">
+          <span class="dot"></span>
+          AMD ROCm / Hygon DCU · Wavefront-64 (64 lanes)
+        </button>
+      </div>
+
+      <div class="fix-toggle-wrap">
+        <button id="btn-fix" class="btn-fix" type="button" onclick="toggleFix()">
+          <span id="fix-icon">🛠️</span>
+          <span id="fix-label">Show Portable #ifdef USE_ROCM Fix</span>
+        </button>
+      </div>
+    </section>
+
+    <!-- 4 Bug Scenarios -->
+    <section class="bug-tabs" aria-label="Porting Bug Scenarios">
+      <button class="bug-tab active" id="tab-shfl" type="button" onclick="setScenario('shfl')">
+        <div class="bug-tab-top">
+          <span class="rule-pill">W64-001 / 002</span>
+          <span class="sev-pill sev-err">ERROR</span>
+        </div>
+        <div class="bug-tab-title">Butterfly Shuffle &amp; 32-bit Mask</div>
+        <div class="bug-tab-sub">__shfl_xor_sync(0xffffffffu, val, 16)</div>
+      </button>
+
+      <button class="bug-tab" id="tab-ballot" type="button" onclick="setScenario('ballot')">
+        <div class="bug-tab-top">
+          <span class="rule-pill">W64-003</span>
+          <span class="sev-pill sev-err">ERROR</span>
+        </div>
+        <div class="bug-tab-title">Ballot Bitmask Truncation</div>
+        <div class="bug-tab-sub">uint32_t mask = __ballot_sync(...)</div>
+      </button>
+
+      <button class="bug-tab" id="tab-smem" type="button" onclick="setScenario('smem')">
+        <div class="bug-tab-top">
+          <span class="rule-pill">W64-006</span>
+          <span class="sev-pill sev-warn">WARNING</span>
+        </div>
+        <div class="bug-tab-title">LDS 32-Bank Shared Memory Conflict</div>
+        <div class="bug-tab-sub">__shared__ float smem[8][32]</div>
+      </button>
+
+      <button class="bug-tab" id="tab-stride" type="button" onclick="setScenario('stride')">
+        <div class="bug-tab-top">
+          <span class="rule-pill">W64-007</span>
+          <span class="sev-pill sev-warn">WARNING</span>
+        </div>
+        <div class="bug-tab-title">HEAD_DIM=128 SIMD Lane Waste</div>
+        <div class="bug-tab-sub">float4 q = ptr[lane * 4]</div>
+      </button>
+    </section>
+
+    <!-- Main Split View -->
+    <section class="workspace">
+      <!-- Left: Interactive Visualizer -->
+      <div class="panel">
+        <div class="panel-header">
+          <span class="panel-title" id="viz-title">Wavefront Execution Visualizer</span>
+          <span class="status-badge status-bug" id="viz-status">SILENT DATA CORRUPTION</span>
+        </div>
+        <div class="panel-body">
+          <div class="metrics-grid" id="metrics-grid"></div>
+          <div class="viz-stage" id="viz-stage"></div>
+        </div>
+      </div>
+
+      <!-- Right: Code & Diagnostic -->
+      <div class="panel">
+        <div class="panel-header">
+          <span class="panel-title" id="code-title">Kernel Source (Buggy CUDA Port)</span>
+          <span class="rule-pill" id="code-rule">W64-001 / W64-002</span>
+        </div>
+        <div class="panel-body">
+          <div class="code-block" id="code-block"></div>
+          <div class="explain-box" id="explain-box"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- CLI Snippet -->
+    <section class="cli-card" aria-label="wave64-audit CLI">
+      <div class="cli-left">
+        <h3>Catch all 8 Wavefront-64 bug classes automatically in CI</h3>
+        <p>Zero-dependency Python static linter with SARIF v2.1.0 &amp; GitHub Action support.</p>
+      </div>
+      <div class="cli-box">
+        <code id="cli-cmd">pip install git+https://github.com/tyfuser/wave64-audit.git &amp;&amp; wave64-audit src/</code>
+        <button class="copy-btn" id="copy-cli" type="button" onclick="copyCLI()">Copy</button>
+      </div>
+    </section>
+
+    <footer>
+      <strong>wave64-sim</strong> · Zero-dependency interactive debugger for
+      <a href="https://github.com/tyfuser/wave64-audit" target="_blank" rel="noopener">wave64-audit</a>
+      · MIT License
+    </footer>
+  </div>
+
+  <script>
+    const state = {
+      arch: "wave64",      // 'warp32' | 'wave64'
+      scenario: "shfl",    // 'shfl' | 'ballot' | 'smem' | 'stride'
+      showFix: false,
+      shflOffset: 16,      // interactive butterfly offset inspector
+      smemCol: 0,          // selected column in smem[8][32]
+      ballotBits: Array.from({ length: 64 }, (_, i) => (i % 3 !== 1 ? 1 : 0))
+    };
+
+    function setArch(arch) {
+      state.arch = arch;
+      document.getElementById("btn-nv").className = "arch-btn" + (arch === "warp32" ? " active-nv" : "");
+      document.getElementById("btn-amd").className = "arch-btn" + (arch === "wave64" ? " active-amd" : "");
+      render();
+    }
+
+    function setScenario(sc) {
+      state.scenario = sc;
+      ["shfl", "ballot", "smem", "stride"].forEach((id) => {
+        document.getElementById("tab-" + id).classList.toggle("active", id === sc);
+      });
+      if (sc === "shfl") {
+        state.shflOffset = (state.arch === "wave64" && state.showFix) ? 32 : 16;
+      }
+      render();
+    }
+
+    function toggleFix() {
+      state.showFix = !state.showFix;
+      const btn = document.getElementById("btn-fix");
+      const lbl = document.getElementById("fix-label");
+      const icon = document.getElementById("fix-icon");
+      btn.classList.toggle("fixed-on", state.showFix);
+      icon.textContent = state.showFix ? "✅" : "🛠️";
+      lbl.textContent = state.showFix
+        ? "Showing Portable #ifdef USE_ROCM Fix"
+        : "Show Portable #ifdef USE_ROCM Fix";
+      if (state.scenario === "shfl") {
+        state.shflOffset = (state.arch === "wave64" && state.showFix) ? 32 : 16;
+      }
+      render();
+    }
+
+    function setShflOffset(off) {
+      state.shflOffset = off;
+      render();
+    }
+
+    function setSmemCol(col) {
+      state.smemCol = col;
+      render();
+    }
+
+    function toggleBallotLane(lane) {
+      state.ballotBits[lane] = state.ballotBits[lane] ? 0 : 1;
+      render();
+    }
+
+    function setBallotPattern(mode) {
+      for (let i = 0; i < 64; i++) {
+        if (mode === "all") state.ballotBits[i] = 1;
+        else if (mode === "upper") state.ballotBits[i] = i >= 32 ? 1 : 0;
+        else state.ballotBits[i] = (i % 3 !== 1) ? 1 : 0;
+      }
+      render();
+    }
+
+    function copyCLI() {
+      const cmd = document.getElementById("cli-cmd").textContent;
+      navigator.clipboard.writeText(cmd).then(() => {
+        const btn = document.getElementById("copy-cli");
+        btn.textContent = "Copied!";
+        btn.classList.add("copied");
+        setTimeout(() => {
+          btn.textContent = "Copy";
+          btn.classList.remove("copied");
+        }, 1600);
+      });
+    }
+
+    function setStatus(text, kind) {
+      const el = document.getElementById("viz-status");
+      el.textContent = text;
+      el.className = "status-badge status-" + kind;
+    }
+
+    function renderMetrics(items) {
+      document.getElementById("metrics-grid").innerHTML = items.map((m) => `
+        <div class="metric-box">
+          <div class="metric-label">${m.label}</div>
+          <div class="metric-val ${m.cls || ''}">${m.value}</div>
+        </div>
+      `).join("");
+    }
+
+    /* ---------------- SCENARIO 1: W64-001 / W64-002 ---------------- */
+    function renderShfl() {
+      const is64 = state.arch === "wave64";
+      const lanes = is64 ? 64 : 32;
+      const fixed = state.showFix;
+      const buggy = is64 && !fixed;
+
+      document.getElementById("viz-title").textContent = "W64-001 / W64-002 · Butterfly Reduction & Active Lane Mask";
+      document.getElementById("code-rule").textContent = "W64-001 / W64-002";
+      document.getElementById("code-title").textContent = fixed
+        ? "Portable #ifdef USE_ROCM Fix"
+        : "Buggy Warp-32 Butterfly Reduction";
+
+      if (buggy) {
+        setStatus("LANES 32..63 DROPPED & UNREDUCED", "bug");
+      } else {
+        setStatus(is64 ? "ALL 64 LANES REDUCED" : "ALL 32 LANES REDUCED", "ok");
+      }
+
+      const activeLanes = buggy ? 32 : lanes;
+      const expectedSum = lanes;
+      const actualSum = buggy ? "32 (corrupt!)" : String(lanes);
+      renderMetrics([
+        { label: "Active Lanes", value: `${activeLanes} / ${lanes}`, cls: buggy ? "bad" : "ok" },
+        { label: "Max Butterfly Step", value: (is64 && fixed) ? "offset = 32" : "offset = 16", cls: buggy ? "bad" : "info" },
+        { label: "Sum(1.0 per lane)", value: actualSum, cls: buggy ? "bad" : "ok" }
+      ]);
+
+      const offsets = (is64 && fixed) ? [32, 16, 8, 4, 2, 1] : [16, 8, 4, 2, 1];
+      if (!offsets.includes(state.shflOffset)) state.shflOffset = offsets[0];
+
+      // SVG Butterfly Arc Visualizer (compressed 16-node or 32-node representative arcs)
+      const svgWidth = 640;
+      const svgHeight = 96;
+      const cols = is64 ? 64 : 32;
+      const dx = (svgWidth - 24) / cols;
+      let arcs = "";
+      const off = state.shflOffset;
+      for (let i = 0; i < cols; i++) {
+        const partner = i ^ off;
+        if (partner > i && partner < cols) {
+          const x1 = 12 + (i + 0.5) * dx;
+          const x2 = 12 + (partner + 0.5) * dx;
+          const mid = (x1 + x2) / 2;
+          const archH = Math.min(72, 14 + (off / (is64 ? 32 : 16)) * 56);
+          const isUpper = i >= 32 || partner >= 32;
+          const stroke = (buggy && isUpper) ? "#ef4444" : (off === 32 ? "#38bdf8" : "#22c55e");
+          const dash = (buggy && isUpper) ? 'stroke-dasharray="3,3" opacity="0.45"' : 'opacity="0.7"';
+          arcs += `<path d="M ${x1.toFixed(1)} 82 Q ${mid.toFixed(1)} ${(82 - archH).toFixed(1)} ${x2.toFixed(1)} 82" fill="none" stroke="${stroke}" stroke-width="1.35" ${dash} />`;
+        }
+      }
+      // Divider between half-wavefronts for Wave64
+      const divider = is64
+        ? `<line x1="${(svgWidth / 2).toFixed(1)}" y1="6" x2="${(svgWidth / 2).toFixed(1)}" y2="90" stroke="${buggy ? '#ef4444' : '#38bdf8'}" stroke-width="1.5" stroke-dasharray="4,3" />
+           <text x="${(svgWidth / 2 + 6).toFixed(1)}" y="16" fill="${buggy ? '#fca5a5' : '#7dd3fc'}" font-family="monospace" font-size="10">${buggy ? 'NO CROSS-HALF EXCHANGE (offset=32 missing!)' : 'offset=32 bridges lanes 0..31 ↔ 32..63'}</text>`
+        : "";
+
+      let html = `
+        <div class="stage-toolbar">
+          <span style="font-size:12px;color:var(--text-dim)">Inspect Butterfly Step:</span>
+          <div style="display:flex;gap:5px;flex-wrap:wrap">
+            ${offsets.map((o) => `<button class="mini-btn ${state.shflOffset === o ? 'active' : ''}" onclick="setShflOffset(${o})">offset=${o}</button>`).join("")}
+          </div>
+        </div>
+        <svg viewBox="0 0 ${svgWidth} ${svgHeight}" style="width:100%;height:auto;display:block;margin-bottom:10px;background:#070b12;border-radius:8px;border:1px solid var(--border)">
+          ${arcs}
+          ${divider}
+          <text x="12" y="93" fill="#86efac" font-family="monospace" font-size="9">Lane 0</text>
+          <text x="${is64 ? (svgWidth / 2 - 44) : (svgWidth - 52)}" y="93" fill="#86efac" font-family="monospace" font-size="9">Lane 31</text>
+          ${is64 ? `<text x="${svgWidth / 2 + 6}" y="93" fill="${buggy ? '#fca5a5' : '#86efac'}" font-family="monospace" font-size="9">Lane 32</text>
+                    <text x="${svgWidth - 52}" y="93" fill="${buggy ? '#fca5a5' : '#86efac'}" font-family="monospace" font-size="9">Lane 63</text>` : ""}
+        </svg>
+        <div class="lane-section-label">
+          <span>Lower Half · Lanes 0..31 (mask bits [31:0] = 0xffffffff)</span>
+          <span style="color:#86efac">ACTIVE · val = ${buggy ? '32.0 (half!)' : lanes + '.0'}</span>
+        </div>
+        <div class="lane-grid">
+          ${Array.from({ length: 32 }, (_, i) => `<div class="lane-cell lane-active">L${i}<small>OK</small></div>`).join("")}
+        </div>
+      `;
+
+      if (is64) {
+        html += `
+          <div class="lane-section-label">
+            <span>Upper Half · Lanes 32..63 (mask bits [63:32] = ${buggy ? '0x00000000 ❌' : '0xffffffff ✅'})</span>
+            <span style="color:${buggy ? '#fca5a5' : '#86efac'}">${buggy ? 'DROPPED BY 0xffffffffu MASK' : 'ACTIVE · val = 64.0'}</span>
+          </div>
+          <div class="lane-grid">
+            ${Array.from({ length: 32 }, (_, i) => {
+              const id = i + 32;
+              return `<div class="lane-cell ${buggy ? 'lane-dropped' : 'lane-active'}">L${id}<small>${buggy ? 'DROP' : 'OK'}</small></div>`;
+            }).join("")}
+          </div>
+        `;
+      }
+      document.getElementById("viz-stage").innerHTML = html;
+
+      if (!fixed) {
+        document.getElementById("code-block").innerHTML =
+`<span class="tok-cm">// Compiles on ROCm/DCU, silently drops lanes 32..63!</span>
+<span class="tok-kw">__device__</span> <span class="tok-type">float</span> <span class="tok-fn">warp_reduce_sum</span>(<span class="tok-type">float</span> val) {
+  <span class="tok-kw">for</span> (<span class="tok-type">int</span> offset = <span class="tok-bad">16</span>; offset &gt; <span class="tok-num">0</span>; offset &gt;&gt;= <span class="tok-num">1</span>) {
+    val += <span class="tok-fn">__shfl_xor_sync</span>(<span class="tok-bad">0xffffffffu</span>, val, offset);
+  }
+  <span class="tok-kw">return</span> val;
+}`;
+      } else {
+        document.getElementById("code-block").innerHTML =
+`<span class="tok-pp">#if defined(USE_ROCM) || defined(__HIP_PLATFORM_AMD__)</span>
+<span class="tok-kw">constexpr</span> <span class="tok-type">int</span> WARP_SIZE = <span class="tok-good">64</span>;
+<span class="tok-pp">#define</span> SHFL_XOR(v, o) <span class="tok-good">__shfl_xor((v), (o), 64)</span>
+<span class="tok-pp">#else</span>
+<span class="tok-kw">constexpr</span> <span class="tok-type">int</span> WARP_SIZE = <span class="tok-num">32</span>;
+<span class="tok-pp">#define</span> SHFL_XOR(v, o) <span class="tok-fn">__shfl_xor_sync</span>(<span class="tok-num">0xffffffffu</span>, (v), (o))
+<span class="tok-pp">#endif</span>
+
+<span class="tok-kw">__device__</span> <span class="tok-type">float</span> <span class="tok-fn">warp_reduce_sum</span>(<span class="tok-type">float</span> val) {
+  <span class="tok-kw">for</span> (<span class="tok-type">int</span> offset = <span class="tok-good">WARP_SIZE &gt;&gt; 1</span>; offset &gt; <span class="tok-num">0</span>; offset &gt;&gt;= <span class="tok-num">1</span>) {
+    val += <span class="tok-good">SHFL_XOR(val, offset)</span>;
+  }
+  <span class="tok-kw">return</span> val;
+}`;
+      }
+
+      document.getElementById("explain-box").innerHTML = buggy
+        ? `<strong>Why it breaks on Wavefront-64:</strong> Two bugs stack here: (1) <code>0xffffffffu</code> masks out lanes 32..63, and (2) starting the butterfly loop at <code>offset = 16</code> never exchanges values across the 32-lane boundary. Softmax denominators and LayerNorm variances silently come out 2× off.`
+        : `<strong>Portable behavior:</strong> Using <code>WARP_SIZE &gt;&gt; 1</code> starts at <code>offset = 32</code> on ROCm/DCU and <code>16</code> on CUDA, while the <code>#ifdef USE_ROCM</code> branch uses full-wavefront <code>__shfl_xor</code> (or 64-bit mask <code>0xffffffffffffffffULL</code>).`;
+    }
+
+    /* ---------------- SCENARIO 2: W64-003 ---------------- */
+    function renderBallot() {
+      const is64 = state.arch === "wave64";
+      const lanes = is64 ? 64 : 32;
+      const fixed = state.showFix;
+      const buggy = is64 && !fixed;
+
+      document.getElementById("viz-title").textContent = "W64-003 · 64-bit Ballot Mask Truncation (Click lanes to toggle!)";
+      document.getElementById("code-rule").textContent = "W64-003";
+      document.getElementById("code-title").textContent = fixed
+        ? "Portable #ifdef USE_ROCM Fix (uint64_t)"
+        : "Buggy 32-bit Ballot Capture (uint32_t)";
+
+      let lowVal = 0n;
+      let highVal = 0n;
+      let lowPop = 0;
+      let highPop = 0;
+      for (let i = 0; i < 32; i++) {
+        if (state.ballotBits[i]) { lowVal |= (1n << BigInt(i)); lowPop++; }
+      }
+      for (let i = 32; i < 64; i++) {
+        if (state.ballotBits[i]) { highVal |= (1n << BigInt(i - 32)); highPop++; }
+      }
+
+      const truePop = is64 ? (lowPop + highPop) : lowPop;
+      const observedPop = buggy ? lowPop : truePop;
+      const lostBits = buggy ? highPop : 0;
+
+      if (buggy && highPop > 0) {
+        setStatus(`UPPER 32 BITS TRUNCATED (${lostBits} LANES LOST)`, "bug");
+      } else if (buggy) {
+        setStatus("UPPER 32 BITS TRUNCATED (AT RISK)", "warn");
+      } else {
+        setStatus("FULL BITMASK PRESERVED", "ok");
+      }
+
+      const hexLow = "0x" + lowVal.toString(16).toUpperCase().padStart(8, "0");
+      const hexHigh = "0x" + highVal.toString(16).toUpperCase().padStart(8, "0");
+
+      renderMetrics([
+        { label: "True Active Predicates", value: `${truePop} / ${lanes}`, cls: "info" },
+        { label: "Captured Popcount", value: `${observedPop}`, cls: lostBits > 0 ? "bad" : "ok" },
+        { label: "Truncated Lane Bits", value: `${lostBits} lost`, cls: lostBits > 0 ? "bad" : "ok" }
+      ]);
+
+      const lowBin = lowVal.toString(2).padStart(32, "0");
+      const highBin = highVal.toString(2).padStart(32, "0");
+
+      let html = `
+        <div class="stage-toolbar">
+          <span style="font-size:12px;color:var(--text-dim)">Click any lane to flip predicate:</span>
+          <div style="display:flex;gap:5px;flex-wrap:wrap">
+            <button class="mini-btn" onclick="setBallotPattern('default')">Mixed</button>
+            <button class="mini-btn" onclick="setBallotPattern('all')">All 1s</button>
+            <button class="mini-btn" onclick="setBallotPattern('upper')">Upper Only (32..63)</button>
+          </div>
+        </div>
+        <div class="lane-section-label">
+          <span>Lanes 0..31 → Stored in bits [31:0]</span>
+          <span style="color:#86efac">${hexLow} (${lowPop} set)</span>
+        </div>
+        <div class="lane-grid">
+          ${Array.from({ length: 32 }, (_, i) => {
+            const on = state.ballotBits[i];
+            return `<div class="lane-cell lane-clickable ${on ? 'lane-active' : 'lane-zero'}" onclick="toggleBallotLane(${i})">L${i}<small>${on ? '1' : '0'}</small></div>`;
+          }).join("")}
+        </div>
+      `;
+
+      if (is64) {
+        html += `
+          <div class="lane-section-label">
+            <span>Lanes 32..63 → Bits [63:32] ${buggy ? '(CHOPPED OFF BY uint32_t!)' : '(Preserved in uint64_t)'}</span>
+            <span style="color:${buggy ? '#fca5a5' : '#86efac'}">${hexHigh} (${highPop} set)</span>
+          </div>
+          <div class="lane-grid">
+            ${Array.from({ length: 32 }, (_, i) => {
+              const id = i + 32;
+              const on = state.ballotBits[id];
+              const cls = !on ? "lane-zero" : (buggy ? "lane-dropped" : "lane-active");
+              return `<div class="lane-cell lane-clickable ${cls}" onclick="toggleBallotLane(${id})">L${id}<small>${on ? (buggy ? 'LOST' : '1') : '0'}</small></div>`;
+            }).join("")}
+          </div>
+        `;
+      }
+
+      html += `
+        <div class="reg-box">
+          <div style="display:flex;justify-content:space-between;font-family:var(--mono);font-size:11px;color:var(--text-dim)">
+            <span>Register Storage: <strong style="color:${buggy ? '#fca5a5' : '#86efac'}">${fixed ? 'uint64_t (64-bit)' : 'uint32_t (32-bit)'}</strong></span>
+            <span>Value = ${is64 && !buggy ? '0x' + highVal.toString(16).toUpperCase().padStart(8,'0') + lowVal.toString(16).toUpperCase().padStart(8,'0') + 'ULL' : hexLow + 'u'}</span>
+          </div>
+          <div class="reg-row">
+            <div class="reg-half ${is64 ? (buggy ? 'trunc' : 'ok') : 'lane-zero'}">
+              <div><strong>Upper [63:32]</strong> ${is64 ? (buggy ? '✂️ TRUNCATED' : '✅ KEPT') : '(N/A on Warp-32)'}</div>
+              <div class="reg-bits">${is64 ? highBin : '00000000000000000000000000000000'}</div>
+            </div>
+            <div class="reg-half ok">
+              <div><strong>Lower [31:0]</strong> ✅ KEPT</div>
+              <div class="reg-bits">${lowBin}</div>
+            </div>
+          </div>
+        </div>
+      `;
+
+      document.getElementById("viz-stage").innerHTML = html;
+
+      if (!fixed) {
+        document.getElementById("code-block").innerHTML =
+`<span class="tok-cm">// __ballot() returns uint64_t on ROCm/DCU!</span>
+<span class="tok-cm">// Assigning to uint32_t silently drops bits 32..63.</span>
+<span class="tok-bad">uint32_t</span> mask = <span class="tok-fn">__ballot_sync</span>(<span class="tok-bad">0xffffffffu</span>, pred);
+<span class="tok-type">int</span> count = <span class="tok-bad">__popc</span>(mask); <span class="tok-cm">// only counts 32 bits!</span>`;
+      } else {
+        document.getElementById("code-block").innerHTML =
+`<span class="tok-pp">#if defined(USE_ROCM) || defined(__HIP_PLATFORM_AMD__)</span>
+<span class="tok-good">uint64_t</span> mask = <span class="tok-good">__ballot(pred)</span>;
+<span class="tok-type">int</span> count = <span class="tok-good">__popcll(mask)</span>; <span class="tok-cm">// full 64-bit popcount</span>
+<span class="tok-pp">#else</span>
+<span class="tok-type">uint32_t</span> mask = <span class="tok-fn">__ballot_sync</span>(<span class="tok-num">0xffffffffu</span>, pred);
+<span class="tok-type">int</span> count = <span class="tok-fn">__popc</span>(mask);
+<span class="tok-pp">#endif</span>`;
+      }
+
+      document.getElementById("explain-box").innerHTML = buggy
+        ? `<strong>Why it breaks on Wavefront-64:</strong> On AMD ROCm / Hygon DCU, <code>__ballot()</code> returns a 64-bit bitmask covering all 64 lanes. Storing it into <code>uint32_t</code> or calling 32-bit <code>__popc()</code> silently discards every predicate in lanes 32..63 — breaking MoE token routing, Top-K compaction, and sparse attention masks.`
+        : `<strong>Portable behavior:</strong> Capturing into <code>uint64_t</code> and counting with <code>__popcll()</code> / <code>__ffsll()</code> preserves all 64 lane bits on Wavefront-64 without losing a single lane.`;
+    }
+
+    /* ---------------- SCENARIO 3: W64-006 ---------------- */
+    function renderSmem() {
+      const is64 = state.arch === "wave64";
+      const fixed = state.showFix;
+      const stride = fixed ? 33 : 32;
+      const rows = 8;
+      const selCol = Math.min(state.smemCol, 31);
+
+      document.getElementById("viz-title").textContent = `W64-006 · Shared Memory / LDS 32-Bank Visualizer (smem[8][${stride}])`;
+      document.getElementById("code-rule").textContent = "W64-006";
+      document.getElementById("code-title").textContent = fixed
+        ? "Padded [8][33] — Zero LDS Bank Conflicts"
+        : "Unpadded [8][32] — 8-Way LDS Bank Conflict";
+
+      const bankHits = new Array(32).fill(0);
+      for (let r = 0; r < rows; r++) {
+        const bank = (r * stride + selCol) % 32;
+        bankHits[bank]++;
+      }
+      const maxWay = Math.max(...bankHits);
+      const distinctBanks = bankHits.filter((c) => c > 0).length;
+
+      if (!fixed) {
+        setStatus(`8-WAY BANK CONFLICT ON BANK ${selCol}`, "bug");
+      } else {
+        setStatus("CONFLICT-FREE (1 CYCLE)", "ok");
+      }
+
+      renderMetrics([
+        { label: "Max Bank Conflict", value: `${maxWay}-way`, cls: maxWay > 1 ? "bad" : "ok" },
+        { label: "Distinct Banks Hit", value: `${distinctBanks} / 8`, cls: distinctBanks < 8 ? "bad" : "ok" },
+        { label: "LDS Replay Penalty", value: maxWay > 1 ? `${maxWay}x slower` : "1x (optimal)", cls: maxWay > 1 ? "bad" : "ok" }
+      ]);
+
+      // Build 8 x (32 or 33) table
+      let thead = `<tr><th>r\\c</th>`;
+      for (let c = 0; c < stride; c++) {
+        const isPad = c === 32;
+        thead += `<th class="${c === selCol ? 'col-sel' : ''}" onclick="${isPad ? '' : `setSmemCol(${c})`}">${isPad ? '+1' : c}</th>`;
+      }
+      thead += `</tr>`;
+
+      let tbody = "";
+      for (let r = 0; r < rows; r++) {
+        tbody += `<tr><th>r${r}</th>`;
+        for (let c = 0; c < stride; c++) {
+          const bank = (r * stride + c) % 32;
+          const isPad = c === 32;
+          let cls = "smem-cell";
+          if (isPad) cls += " pad-col";
+          else if (c === selCol) cls += fixed ? " hit-clean" : " hit-conflict";
+          tbody += `<td class="${cls}" title="smem[${r}][${c}] → Bank ${bank}" onclick="${isPad ? '' : `setSmemCol(${c})`}">B${bank}</td>`;
+        }
+        tbody += `</tr>`;
+      }
+
+      // Bank histogram
+      const bars = bankHits.map((hits, b) => {
+        const hPct = Math.round((hits / 8) * 100);
+        const color = hits > 1 ? "var(--red)" : (hits === 1 ? "var(--green)" : "#1e293b");
+        return `
+          <div class="bank-bar-col" title="Bank ${b}: ${hits} simultaneous accesses">
+            <div class="bank-bar" style="height:${Math.max(hPct, hits > 0 ? 16 : 6)}%;background:${color}"></div>
+            <div class="bank-bar-lbl">${b % 4 === 0 ? b : ''}</div>
+          </div>
+        `;
+      }).join("");
+
+      document.getElementById("viz-stage").innerHTML = `
+        <div class="stage-toolbar">
+          <span style="font-size:12px;color:var(--text-dim)">
+            Column read: <code>smem[row][${selCol}]</code> across 8 threads (click any column to inspect)
+          </span>
+          <button class="mini-btn ${fixed ? 'active' : ''}" onclick="toggleFix()">
+            ${fixed ? 'Padding ON: smem[8][33]' : 'Enable +1 Padding Fix'}
+          </button>
+        </div>
+        <div class="smem-scroll">
+          <table class="smem-table"><thead>${thead}</thead><tbody>${tbody}</tbody></table>
+        </div>
+        <div style="margin-top:8px;font-family:var(--mono);font-size:11px;color:var(--text-dim);display:flex;justify-content:space-between">
+          <span>32 LDS Hardware Banks (0..31) — Accesses per Bank</span>
+          <span style="color:${fixed ? '#86efac' : '#fca5a5'}">${fixed ? 'Spread across 8 distinct banks' : `All 8 threads collide on Bank ${selCol}!`}</span>
+        </div>
+        <div class="bank-bars">${bars}</div>
+      `;
+
+      if (!fixed) {
+        document.getElementById("code-block").innerHTML =
+`<span class="tok-cm">// Power-of-2 inner dimension (32) aligns every row</span>
+<span class="tok-cm">// to the exact same 32-bank LDS column!</span>
+<span class="tok-kw">__shared__</span> <span class="tok-type">float</span> smem[<span class="tok-num">8</span>][<span class="tok-bad">32</span>];
+
+<span class="tok-cm">// Column-wise transpose/reduction read:</span>
+<span class="tok-cm">// bank(r, c) = (r * 32 + c) % 32 == c  (8-way conflict!)</span>
+<span class="tok-type">float</span> v = smem[row][col];`;
+      } else {
+        document.getElementById("code-block").innerHTML =
+`<span class="tok-cm">// +1 padding shifts each row by 1 LDS bank</span>
+<span class="tok-pp">#if defined(USE_ROCM) || defined(__HIP_PLATFORM_AMD__)</span>
+<span class="tok-kw">__shared__</span> <span class="tok-type">float</span> smem[<span class="tok-num">8</span>][<span class="tok-good">32 + 1</span>]; <span class="tok-cm">// 32-bank LDS conflict-free</span>
+<span class="tok-pp">#else</span>
+<span class="tok-kw">__shared__</span> <span class="tok-type">float</span> smem[<span class="tok-num">8</span>][<span class="tok-good">32 + 1</span>];
+<span class="tok-pp">#endif</span>
+
+<span class="tok-cm">// bank(r, c) = (r * 33 + c) % 32 == (r + c) % 32 (0 conflicts!)</span>
+<span class="tok-type">float</span> v = smem[row][col];`;
+      }
+
+      document.getElementById("explain-box").innerHTML = !fixed
+        ? `<strong>Why it hurts on ${is64 ? 'Wavefront-64 LDS' : 'Warp-32 Shared Memory'}:</strong> With <code>smem[8][32]</code>, every row starts on Bank 0. Reading column <code>${selCol}</code> serializes all 8 accesses through Bank ${selCol} (${is64 ? 'and CDNA/DCU Wavefront-64 issues 2×32-lane LDS phases, amplifying stalls' : 'causing an 8-way replay'}).`
+        : `<strong>Conflict-free layout:</strong> Adding <code>+1</code> padding (<code>smem[8][33]</code>) skews each row by 1 bank, spreading column <code>${selCol}</code> cleanly across 8 separate banks in a single cycle.`;
+    }
+
+    /* ---------------- SCENARIO 4: W64-007 ---------------- */
+    function renderStride() {
+      const is64 = state.arch === "wave64";
+      const lanes = is64 ? 64 : 32;
+      const fixed = state.showFix;
+      const buggy = is64 && !fixed;
+
+      document.getElementById("viz-title").textContent = "W64-007 · HEAD_DIM = 128 Vectorized Lane Mapping";
+      document.getElementById("code-rule").textContent = "W64-007";
+      document.getElementById("code-title").textContent = fixed
+        ? "Portable #ifdef USE_ROCM Fix (float2 on Wave-64)"
+        : "Buggy lane * 4 Stride (Assumes 32 Lanes)";
+
+      const elemsPerLane = (is64 && fixed) ? 2 : 4;
+      const activeLanes = buggy ? 32 : lanes;
+      const utilPct = Math.round((activeLanes / lanes) * 100);
+
+      if (buggy) {
+        setStatus("50% SIMD LANE WASTE (32 LANES IDLE / OOB)", "bug");
+      } else {
+        setStatus("100% SIMD UTILIZATION", "ok");
+      }
+
+      renderMetrics([
+        { label: "SIMD Utilization", value: `${utilPct}%`, cls: buggy ? "bad" : "ok" },
+        { label: "Active / Idle Lanes", value: `${activeLanes} active · ${lanes - activeLanes} idle`, cls: buggy ? "bad" : "ok" },
+        { label: "Vector Load Type", value: elemsPerLane === 2 ? "float2 (2/lane)" : "float4 (4/lane)", cls: "info" }
+      ]);
+
+      let html = `
+        <div class="stage-toolbar">
+          <span style="font-size:12px;color:var(--text-dim)">
+            HEAD_DIM = 128 elements mapped across ${lanes} lanes (${elemsPerLane} elems/lane)
+          </span>
+          <button class="mini-btn ${fixed ? 'active' : ''}" onclick="toggleFix()">
+            ${fixed ? 'Wave-64 float2 Fix ON' : 'Toggle float2 Wave-64 Fix'}
+          </button>
+        </div>
+        <div class="lane-section-label">
+          <span>Lanes 0..31 → Elements [${0}..${32 * elemsPerLane - 1}]</span>
+          <span style="color:#86efac">ACTIVE (${elemsPerLane} floats/lane)</span>
+        </div>
+        <div class="lane-grid">
+          ${Array.from({ length: 32 }, (_, i) => {
+            const start = i * elemsPerLane;
+            const end = start + elemsPerLane - 1;
+            return `<div class="lane-cell lane-active" title="Lane ${i} loads q[${start}..${end}]">L${i}<small>${start}-${end}</small></div>`;
+          }).join("")}
+        </div>
+      `;
+
+      if (is64) {
+        html += `
+          <div class="lane-section-label">
+            <span>Lanes 32..63 → ${buggy ? 'd_off = 128..252 (≥ HEAD_DIM!)' : 'Elements [64..127]'}</span>
+            <span style="color:${buggy ? '#fca5a5' : '#86efac'}">${buggy ? 'IDLE / OUT-OF-BOUNDS (50% SIMD WASTED)' : 'ACTIVE (2 floats/lane)'}</span>
+          </div>
+          <div class="lane-grid">
+            ${Array.from({ length: 32 }, (_, i) => {
+              const id = i + 32;
+              if (buggy) {
+                return `<div class="lane-cell lane-idle" title="Lane ${id}: lane * 4 = ${id * 4} >= 128 (IDLE/OOB)">L${id}<small>IDLE</small></div>`;
+              }
+              const start = id * 2;
+              const end = start + 1;
+              return `<div class="lane-cell lane-active" title="Lane ${id} loads q[${start}..${end}]">L${id}<small>${start}-${end}</small></div>`;
+            }).join("")}
+          </div>
+        `;
+      }
+
+      document.getElementById("viz-stage").innerHTML = html;
+
+      if (!fixed) {
+        document.getElementById("code-block").innerHTML =
+`<span class="tok-cm">// Hardcoded for Warp-32: 32 lanes * 4 = 128.</span>
+<span class="tok-cm">// On Wavefront-64, lanes 32..63 are idle or OOB!</span>
+<span class="tok-kw">constexpr</span> <span class="tok-type">int</span> HEAD_DIM = <span class="tok-num">128</span>;
+<span class="tok-type">int</span> d_off = <span class="tok-bad">lane * 4</span>;
+<span class="tok-kw">if</span> (d_off &lt; HEAD_DIM) {
+  <span class="tok-type">float4</span> qv = *<span class="tok-kw">reinterpret_cast</span>&lt;<span class="tok-type">const float4</span>*&gt;(q + d_off);
+  <span class="tok-cm">// Lanes 32..63 sit completely idle here!</span>
+}`;
+      } else {
+        document.getElementById("code-block").innerHTML =
+`<span class="tok-kw">constexpr</span> <span class="tok-type">int</span> HEAD_DIM = <span class="tok-num">128</span>;
+<span class="tok-pp">#if defined(USE_ROCM) || defined(__HIP_PLATFORM_AMD__)</span>
+<span class="tok-kw">constexpr</span> <span class="tok-type">int</span> ELEMS_PER_LANE = <span class="tok-good">HEAD_DIM / 64</span>; <span class="tok-cm">// 2 (float2)</span>
+<span class="tok-type">float2</span> qv = *<span class="tok-kw">reinterpret_cast</span>&lt;<span class="tok-good">const float2*</span>&gt;(q + <span class="tok-good">lane * 2</span>);
+<span class="tok-pp">#else</span>
+<span class="tok-kw">constexpr</span> <span class="tok-type">int</span> ELEMS_PER_LANE = <span class="tok-num">HEAD_DIM / 32</span>; <span class="tok-cm">// 4 (float4)</span>
+<span class="tok-type">float4</span> qv = *<span class="tok-kw">reinterpret_cast</span>&lt;<span class="tok-type">const float4*</span>&gt;(q + lane * <span class="tok-num">4</span>);
+<span class="tok-pp">#endif</span>`;
+      }
+
+      document.getElementById("explain-box").innerHTML = buggy
+        ? `<strong>Why it wastes 50% throughput:</strong> FlashDecoding and PagedAttention kernels often map <code>HEAD_DIM=128</code> using <code>lane * 4</code> (<code>float4</code>) assuming 32 lanes. On Wavefront-64, lanes 0..31 cover all 128 floats while lanes 32..63 sit completely masked off (or read out of bounds without a guard).`
+        : `<strong>Full SIMD occupancy:</strong> Deriving <code>ELEMS_PER_LANE = HEAD_DIM / WARP_SIZE</code> uses <code>float2</code> (2 floats/lane × 64 lanes = 128) on ROCm/DCU and <code>float4</code> (4 floats/lane × 32 lanes = 128) on CUDA — keeping 100% of lanes busy.`;
+    }
+
+    function render() {
+      if (state.scenario === "shfl") renderShfl();
+      else if (state.scenario === "ballot") renderBallot();
+      else if (state.scenario === "smem") renderSmem();
+      else if (state.scenario === "stride") renderStride();
+    }
+
+    render();
+  </script>
+</body>
+</html>

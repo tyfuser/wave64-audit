@@ -44,6 +44,7 @@ runs:
         INPUT_IGNORE: ${{ inputs.ignore }}
         INPUT_OUTPUT: ${{ inputs.output }}
       run: |
+        set -euo pipefail
         ARGS=(--format "$INPUT_FORMAT" --fail-on "$INPUT_FAIL_ON")
         if [ -n "$INPUT_SELECT" ]; then
           ARGS+=(--select "$INPUT_SELECT")
@@ -54,5 +55,8 @@ runs:
         if [ -n "$INPUT_OUTPUT" ]; then
           ARGS+=(--output "$INPUT_OUTPUT")
         fi
-        # shellcheck disable=SC2086
-        PYTHONPATH="${{ github.action_path }}/src" python3 -m wave64_audit $INPUT_PATHS "${ARGS[@]}"
+        read -r -a PATH_ARGS <<< "$INPUT_PATHS"
+        if [ "${#PATH_ARGS[@]}" -eq 0 ]; then
+          PATH_ARGS=(".")
+        fi
+        PYTHONPATH="${{ github.action_path }}/src" python3 -m wave64_audit "${ARGS[@]}" -- "${PATH_ARGS[@]}"

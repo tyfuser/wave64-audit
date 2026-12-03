@@ -11,6 +11,9 @@ from typing import Iterable, List, Optional, Sequence, Set, Tuple
 from wave64_audit.rules import RULES, Finding, Severity, match_line_rules
 
 GPU_EXTENSIONS: Set[str] = {".cu", ".cuh", ".hip", ".h", ".hpp"}
+HOST_COLLECTIVE_EXTENSIONS: Set[str] = {".cpp", ".cc"}
+HOST_COLLECTIVE_RULES: Set[str] = {"W64-008"}
+SCANNABLE_EXTENSIONS: Set[str] = GPU_EXTENSIONS | HOST_COLLECTIVE_EXTENSIONS
 IGNORED_DIRS: Set[str] = {
     ".git",
     ".hg",
@@ -24,13 +27,20 @@ IGNORED_DIRS: Set[str] = {
     ".pytest_cache",
 }
 
+_HIP_MACROS = (
+    r"(?:__HIP_PLATFORM_AMD__|__HIP_PLATFORM_HCC__|__HIPCC__|__HIP__"
+    r"|USE_ROCM|ROCM_VERSION|GGML_USE_HIP)"
+)
+
 _RE_IF_HIP = re.compile(
-    r"^\s*#\s*(?:ifdef\s+(?:__HIP_PLATFORM_AMD__|__HIP_PLATFORM_HCC__|__HIPCC__)\b"
-    r"|if\s+.*(?<!\!)\bdefined\s*\(?\s*(?:__HIP_PLATFORM_AMD__|__HIP_PLATFORM_HCC__|__HIPCC__)\b)"
+    rf"^\s*#\s*(?:ifdef\s+{_HIP_MACROS}\b"
+    rf"|if\s+.*(?<!\!)\bdefined\s*\(?\s*{_HIP_MACROS}\b"
+    rf"|if\s+(?!.*!\s*(?:defined\s*\(?\s*)?{_HIP_MACROS}\b){_HIP_MACROS}\b)"
 )
 _RE_IF_NOT_HIP = re.compile(
-    r"^\s*#\s*(?:ifndef\s+(?:__HIP_PLATFORM_AMD__|__HIP_PLATFORM_HCC__|__HIPCC__)\b"
-    r"|if\s+.*!\s*defined\s*\(?\s*(?:__HIP_PLATFORM_AMD__|__HIP_PLATFORM_HCC__|__HIPCC__)\b"
+    rf"^\s*#\s*(?:ifndef\s+{_HIP_MACROS}\b"
+    rf"|if\s+.*!\s*defined\s*\(?\s*{_HIP_MACROS}\b"
+    rf"|if\s+!\s*{_HIP_MACROS}\b"
     r"|ifdef\s+__CUDA_ARCH__\b"
     r"|if\s+defined\s*\(?\s*__CUDA_ARCH__\b)"
 )
@@ -185,7 +195,12 @@ def _update_pp_stack(stack: List[Tuple[str, bool]], line: str) -> None:
             kind, _ = stack[-1]
             if kind == "hip_guard":
                 # #if __HIP_PLATFORM_AMD__ ... #elif __CUDA_ARCH__
-                is_cuda = bool(re.search(r"__CUDA_ARCH__|__CUDACC__|!\s*defined.*__HIP", line))
+                is_cuda = bool(
+                    re.search(
+                        rf"__CUDA_ARCH__|__CUDACC__|!\s*(?:defined\s*\(?\s*)?{_HIP_MACROS}\b",
+                        line,
+                    )
+                )
                 stack[-1] = ("hip_guard", is_cuda)
             elif kind == "cuda_guard":
                 stack[-1] = ("cuda_guard", False)
@@ -274,7 +289,7 @@ def discover_files(paths: Sequence[str | Path]) -> List[Path]:
                 dirs[:] = sorted(d for d in dirs if d not in IGNORED_DIRS)
                 for fname in sorted(files):
                     fpath = Path(root) / fname
-                    if fpath.suffix.lower() in GPU_EXTENSIONS:
+                    if fpath.suffix.lower() in SCANNABLE_EXTENSIONS:
                         resolved = fpath.resolve()
                         if resolved not in seen:
                             seen.add(resolved)
@@ -290,11 +305,18 @@ def scan_file(
 ) -> List[Finding]:
     """Read and scan a single source file."""
     p = Path(path)
+    effective_selected = selected_rules
+    if p.suffix.lower() in HOST_COLLECTIVE_EXTENSIONS:
+        effective_selected = (
+            set(HOST_COLLECTIVE_RULES)
+            if selected_rules is None
+            else (selected_rules & HOST_COLLECTIVE_RULES)
+        )
     source = p.read_text(encoding="utf-8", errors="replace")
     return scan_source(
         source,
         file_path=str(p),
-        selected_rules=selected_rules,
+        selected_rules=effective_selected,
         ignored_rules=ignored_rules,
     )
 
